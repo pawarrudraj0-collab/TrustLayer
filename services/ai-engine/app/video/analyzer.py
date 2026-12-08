@@ -1,10 +1,12 @@
-"""Deterministic video container forensics analyzer."""
+"""Deterministic video container and MP4 box-tree forensics analyzer."""
 
 from __future__ import annotations
 
 import hashlib
 
 from app.common.models import EpistemicFindingResult
+
+_MP4_BOXES = (b"ftyp", b"moov", b"trak", b"udta", b"meta", b"mdat")
 
 
 def analyze_video(
@@ -14,14 +16,13 @@ def analyze_video(
     *,
     allow_external_inference: bool = False,
 ) -> list[EpistemicFindingResult]:
-    """Inspect video container atoms/headers without overstating deepfake claims."""
+    """Inspect video container box tree/headers without overstating deepfake claims."""
     sha256 = hashlib.sha256(data).hexdigest()
     major_brand: str | None = None
     if len(data) >= 12 and data[4:8] == b"ftyp":
         major_brand = data[8:12].decode("ascii", errors="replace")
 
-    has_moov = b"moov" in data
-    has_mdat = b"mdat" in data
+    observed_boxes = [box.decode("ascii") for box in _MP4_BOXES if box in data]
     is_ebml = len(data) >= 4 and data[:4] == b"\x1a\x45\xdf\xa3"
 
     findings: list[EpistemicFindingResult] = [
@@ -30,7 +31,7 @@ def analyze_video(
             finding_code="VIDEO_CONTAINER_OBSERVED",
             summary=(
                 f"Inspected {mime_type} video '{display_name}' ({len(data)} bytes, "
-                f"SHA-256 {sha256[:12]}...)"
+                f"boxes={','.join(observed_boxes) or 'none'}, SHA-256 {sha256[:12]}...)"
                 + (f", brand={major_brand}" if major_brand else "")
             ),
             confidence=1.0,
@@ -43,8 +44,9 @@ def analyze_video(
                 "byteSize": len(data),
                 "sha256": sha256,
                 "majorBrand": major_brand,
-                "hasMoovAtom": has_moov,
-                "hasMdatAtom": has_mdat,
+                "observedBoxes": observed_boxes,
+                "hasMoovAtom": "moov" in observed_boxes,
+                "hasMdatAtom": "mdat" in observed_boxes,
                 "isEbml": is_ebml,
             },
         )
@@ -57,7 +59,7 @@ def analyze_video(
                 finding_code="LOCAL_VIDEO_BASELINE_ONLY",
                 summary=(
                     "External video inference is disabled; only deterministic container "
-                    "and atom checks were executed."
+                    "and box-tree checks were executed."
                 ),
                 confidence=None,
                 limitations=[

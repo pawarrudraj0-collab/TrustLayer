@@ -82,6 +82,12 @@ function createSlice3Harness(aiEngineOverride?: AiEngineClient) {
     async getInvestigationById(investigationId) {
       return investigations.get(investigationId) ?? null;
     },
+    async updateInvestigation(investigationId, patch) {
+      const inv = investigations.get(investigationId)!;
+      const updated = { ...inv, ...patch };
+      investigations.set(investigationId, updated);
+      return updated;
+    },
     async archiveInvestigation(investigationId) {
       return investigations.get(investigationId)!;
     },
@@ -98,6 +104,9 @@ function createSlice3Harness(aiEngineOverride?: AiEngineClient) {
     async removeStorageObjects() {},
     async deleteInvestigationRecord() {},
     async writeAuditLog() {},
+    async listAuditEvents() {
+      return [];
+    },
     async updateAccountConsent(userId, consent) {
       accountConsents.set(userId, consent);
     },
@@ -170,6 +179,12 @@ function createSlice3Harness(aiEngineOverride?: AiEngineClient) {
       };
       evidence.set(rec.id, updated);
       return updated;
+    },
+    async fenceEvidenceOutboxJobs() {
+      return 0;
+    },
+    async deleteEvidenceItem(evidenceId) {
+      evidence.delete(evidenceId);
     },
     async enqueueOutboxJob(params) {
       const job: OutboxJobRecord = {
@@ -491,7 +506,18 @@ test('Slice 3: multi-modality (audio/video/text) analysis and cross-evidence cor
     };
     assert.ok(graphBody.nodes.length >= 6);
     assert.equal(graphBody.entities.length, 2);
-    assert.equal(graphBody.relationships.length, 2);
+    assert.equal(
+      graphBody.relationships.filter(
+        (r) => r.relationshipType === 'EXTRACTED_ENTITY',
+      ).length,
+      2,
+    );
+    assert.equal(
+      graphBody.relationships.filter(
+        (r) => r.relationshipType === 'TIMELINE_SEQUENCE',
+      ).length,
+      3,
+    );
   } finally {
     await new Promise<void>((resolve) => {
       server.closeAllConnections?.();

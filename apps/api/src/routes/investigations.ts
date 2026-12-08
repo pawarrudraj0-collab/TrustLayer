@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import {
   createInvestigationSchema,
+  listInvestigationsQuerySchema,
   updateExternalInferenceConsentSchema,
+  updateInvestigationSchema,
 } from '@trustlayer/validation';
 import type { ApiConfig } from '../config/env.js';
 import { NotFoundError, ValidationError } from '../lib/errors.js';
@@ -88,8 +90,118 @@ export function createInvestigationsRouter(
   router.get('/', async (req, res, next) => {
     try {
       const auth = getAuthContext(req);
-      const investigations = await store.listInvestigationsForUser(auth.userId);
-      res.status(200).json({ investigations });
+      const query = listInvestigationsQuerySchema.parse(req.query);
+      const mappedStatus =
+        query.status === 'active' ? 'open' : query.status;
+
+      const investigations = await store.listInvestigationsForUser(auth.userId, {
+        ...(mappedStatus !== undefined ? { status: mappedStatus } : {}),
+        ...(query.q !== undefined ? { q: query.q } : {}),
+        limit: query.limit,
+        offset: query.offset,
+      });
+      res.status(200).json({
+        investigations,
+        pagination: { limit: query.limit, offset: query.offset },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/:id', async (req, res, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const investigationId = assertUuid(req.params['id'], 'investigationId');
+      const parsed = updateInvestigationSchema.parse(req.body ?? {});
+
+      if (parsed.externalInferenceEnabled !== undefined) {
+        await assertInvestigationRole(
+          store.getInvestigationRole.bind(store),
+          investigationId,
+          auth.userId,
+          ['owner'],
+        );
+      } else {
+        await assertInvestigationRole(
+          store.getInvestigationRole.bind(store),
+          investigationId,
+          auth.userId,
+          ['owner', 'editor'],
+        );
+      }
+
+      const existing = await store.getInvestigationById(investigationId);
+      if (!existing) {
+        throw new NotFoundError('Investigation not found');
+      }
+
+      let updated = existing;
+      const mappedStatus =
+        parsed.status === 'active' ? 'open' : parsed.status;
+      if (
+        parsed.title !== undefined ||
+        parsed.description !== undefined ||
+        mappedStatus !== undefined
+      ) {
+        updated = await store.updateInvestigation(investigationId, {
+          ...(parsed.title !== undefined ? { title: parsed.title } : {}),
+          ...(parsed.description !== undefined
+            ? { description: parsed.description }
+            : {}),
+          ...(mappedStatus !== undefined ? { status: mappedStatus } : {}),
+        });
+      }
+
+      if (parsed.externalInferenceEnabled !== undefined) {
+        updated = await store.updateInvestigationConsent(
+          investigationId,
+          auth.userId,
+          {
+            allowExternalInference: parsed.externalInferenceEnabled,
+            allowThirdPartyProviders: existing.allowThirdPartyProviders,
+            allowDerivedArtifactRetention:
+              existing.allowDerivedArtifactRetention,
+            disclosureVersion: config.disclosureVersion,
+            reason: 'Updated via PATCH /investigations/:id',
+          },
+        );
+      }
+
+      await store.writeAuditLog({
+        organizationId: existing.organizationId,
+        investigationId,
+        actorId: auth.userId,
+        action: 'investigation.updated',
+        targetTable: 'investigations',
+        targetId: investigationId,
+        metadata: {
+          updatedFields: Object.keys(parsed),
+        },
+      });
+
+      res.status(200).json({ investigation: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/:id/audit-events', async (req, res, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const investigationId = assertUuid(req.params['id'], 'investigationId');
+      await assertInvestigationRole(
+        store.getInvestigationRole.bind(store),
+        investigationId,
+        auth.userId,
+        ['owner', 'editor', 'reviewer', 'viewer'],
+      );
+
+      const auditEvents = await store.listAuditEvents(investigationId);
+      res.status(200).json({
+        investigationId,
+        auditEvents,
+      });
     } catch (err) {
       next(err);
     }
@@ -266,6 +378,7 @@ export function createInvestigationsRouter(
         investigationId,
         evidenceItems: targets.map((e) => ({
           id: e.id,
+          createdAt: e.createdAt,
           ...(e.sha256 !== undefined ? { sha256: e.sha256 } : {}),
         })),
         entities: allEntities.map((ent) => ({

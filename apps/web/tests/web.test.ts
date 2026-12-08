@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTrustLayerApiClient } from '@trustlayer/api-client';
+import { detectModalityFromMime } from '../src/app/mountWebApp.js';
 import { renderInvestigationWorkspaceHtml } from '../src/views/renderInvestigationWorkspace.js';
 
-test('Web workspace renders light-mode auth bar and escapes XSS in investigation titles', () => {
+test('Web workspace renders Bento Grid light-mode UI, audit trail, and escapes XSS', () => {
   const html = renderInvestigationWorkspaceHtml({
     investigations: [
       {
@@ -20,18 +21,60 @@ test('Web workspace renders light-mode auth bar and escapes XSS in investigation
         updatedAt: '2026-12-08T00:00:00.000Z',
       },
     ],
-    selectedInvestigation: null,
+    selectedInvestigation: {
+      id: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      caseCode: 'TL-000001',
+      title: 'Clean Investigation',
+      status: 'open',
+      allowExternalInference: false,
+      allowThirdPartyProviders: false,
+      allowDerivedArtifactRetention: false,
+      contractVersion: '1.0.0',
+      createdAt: '2026-12-08T00:00:00.000Z',
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    },
     evidenceItems: [],
-    findings: [],
+    findings: [
+      {
+        id: 'f-1',
+        investigationId: '11111111-1111-4111-8111-111111111111',
+        runId: 'r-1',
+        epistemicLevel: 'OBSERVED_FACT',
+        findingCode: 'IMAGE_CONTAINER_OBSERVED',
+        summary: 'PNG inspected',
+        confidence: 1,
+        limitations: ['Header only'],
+        createdAt: '2026-12-08T00:00:00.000Z',
+      },
+    ],
+    auditEvents: [
+      {
+        id: 'a-1',
+        action: 'investigation.updated',
+        metadata: {},
+        createdAt: '2026-12-08T00:00:00.000Z',
+      },
+    ],
     assessment: null,
     userEmail: 'analyst@trustlayer.test',
     authConfigured: true,
   });
 
   assert.ok(html.includes('color-scheme: light'));
-  assert.ok(html.includes('Signed in as <strong>analyst@trustlayer.test</strong>'));
+  assert.ok(html.includes('tl-bento'));
+  assert.ok(html.includes('Audit Trail (1)'));
+  assert.ok(html.includes('investigation.updated'));
   assert.ok(!html.includes('<script>alert("xss")</script>'));
   assert.ok(html.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
+});
+
+test('detectModalityFromMime maps standard MIME types accurately', () => {
+  assert.equal(detectModalityFromMime('image/png'), 'image');
+  assert.equal(detectModalityFromMime('audio/wav'), 'audio');
+  assert.equal(detectModalityFromMime('video/mp4'), 'video');
+  assert.equal(detectModalityFromMime('application/pdf'), 'document');
+  assert.equal(detectModalityFromMime('text/plain'), 'text');
 });
 
 test('API client attaches Bearer token and surfaces HTTP errors cleanly', async () => {

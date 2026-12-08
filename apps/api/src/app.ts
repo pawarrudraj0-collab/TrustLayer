@@ -8,9 +8,11 @@ import { createAuthMiddleware } from './middleware/auth.js';
 import { createAccountRouter } from './routes/account.js';
 import { createEvidenceRouter } from './routes/evidence.js';
 import { createHealthRouter } from './routes/health.js';
+import { createInternalRouter } from './routes/internal.js';
 import { createInvestigationsRouter } from './routes/investigations.js';
 import { createReportsRouter } from './routes/reports.js';
 import type { AiEngineClient } from './services/aiEngineClient.js';
+import { OutboxWorker } from './services/outboxWorker.js';
 import type { TrustLayerStore } from './services/trustlayerStore.js';
 
 export interface AppDependencies {
@@ -19,6 +21,7 @@ export interface AppDependencies {
   store: TrustLayerStore;
   dispatcher: OutboxDispatcher;
   aiEngine: AiEngineClient;
+  outboxWorker?: OutboxWorker;
 }
 
 export function createApp(deps: AppDependencies): Express {
@@ -37,12 +40,16 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use('/health', createHealthRouter(deps.config));
 
+  const outboxWorker =
+    deps.outboxWorker ?? new OutboxWorker(deps.store, deps.aiEngine);
+
   const requireAuth = createAuthMiddleware(deps.supabaseFactory);
   const v1 = express.Router();
   v1.use((_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+  v1.use('/internal', createInternalRouter(outboxWorker, deps.config));
   v1.use(requireAuth);
   v1.use(
     '/investigations',

@@ -70,7 +70,12 @@ export interface AiEngineClient {
   analyzeEvidence(input: AiAnalysisInput): Promise<AiAnalysisOutput>;
   correlateInvestigation(params: {
     investigationId: string;
-    evidenceItems: Array<{ id: string; sha256?: string }>;
+    evidenceItems: Array<{
+      id: string;
+      sha256?: string;
+      createdAt?: string;
+      metadataSignature?: string;
+    }>;
     entities: Array<{
       id: string;
       evidenceId?: string;
@@ -247,7 +252,12 @@ function runLocalDeterministicAnalysis(
 }
 
 function runLocalCorrelation(params: {
-  evidenceItems: Array<{ id: string; sha256?: string }>;
+  evidenceItems: Array<{
+    id: string;
+    sha256?: string;
+    createdAt?: string;
+    metadataSignature?: string;
+  }>;
   entities: Array<{
     id: string;
     evidenceId?: string;
@@ -333,6 +343,65 @@ function runLocalCorrelation(params: {
           entityType,
           entityValue,
           evidenceIds: [...evSet],
+        },
+      });
+    }
+  }
+
+  const byMeta = new Map<string, string[]>();
+  for (const item of params.evidenceItems) {
+    if (item.metadataSignature && item.metadataSignature.trim()) {
+      const sig = item.metadataSignature.trim();
+      const list = byMeta.get(sig) ?? [];
+      list.push(item.id);
+      byMeta.set(sig, list);
+    }
+  }
+  for (const [sig, ids] of byMeta.entries()) {
+    if (ids.length > 1) {
+      for (let i = 0; i < ids.length - 1; i++) {
+        const src = ids[i];
+        const dst = ids[i + 1];
+        if (src && dst) {
+          relationships.push({
+            sourceNodeId: src,
+            targetNodeId: dst,
+            relationshipType: 'SHARED_METADATA_SIGNATURE',
+            epistemicLevel: 'DERIVED_RELATION',
+            weight: 0.75,
+            metadata: { signature: sig },
+          });
+        }
+      }
+      findings.push({
+        epistemicLevel: 'DERIVED_RELATION',
+        findingCode: 'SHARED_METADATA_SIGNATURE',
+        summary: `Found ${ids.length} items sharing metadata signature '${sig}'.`,
+        confidence: 0.75,
+        limitations: [
+          'Shared software producer/brand metadata can arise from common tooling.',
+        ],
+        payload: { signature: sig, evidenceIds: ids },
+      });
+    }
+  }
+
+  const dated = params.evidenceItems
+    .filter((e): e is typeof e & { createdAt: string } => Boolean(e.createdAt))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  for (let i = 0; i < dated.length - 1; i++) {
+    const src = dated[i];
+    const dst = dated[i + 1];
+    if (src && dst) {
+      relationships.push({
+        sourceNodeId: src.id,
+        targetNodeId: dst.id,
+        relationshipType: 'TIMELINE_SEQUENCE',
+        epistemicLevel: 'DERIVED_RELATION',
+        weight: 0.5,
+        metadata: {
+          fromTimestamp: src.createdAt,
+          toTimestamp: dst.createdAt,
         },
       });
     }

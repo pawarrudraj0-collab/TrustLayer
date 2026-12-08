@@ -11,6 +11,8 @@ import type {
   CompleteUploadInput,
   CreateInvestigationInput,
   RequestUploadUrlInput,
+  UpdateExternalInferenceConsentInput,
+  UpdateInvestigationInput,
 } from '@trustlayer/validation';
 
 export interface ApiClientConfig {
@@ -117,6 +119,18 @@ export interface ApiEvidenceRelationship {
   createdAt: string;
 }
 
+export interface ApiAuditEvent {
+  id: string;
+  organizationId?: string;
+  investigationId?: string;
+  actorId?: string;
+  action: string;
+  targetTable?: string;
+  targetId?: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
 export function createTrustLayerApiClient(config: ApiClientConfig) {
   const baseUrl = config.baseUrl.replace(/\/+$/, '');
 
@@ -125,7 +139,7 @@ export function createTrustLayerApiClient(config: ApiClientConfig) {
       ? await config.getAccessToken()
       : null;
     const headers = new Headers(init.headers);
-    if (token) {
+    if (token && !headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${token}`);
     }
     if (init.body && !headers.has('Content-Type')) {
@@ -153,14 +167,85 @@ export function createTrustLayerApiClient(config: ApiClientConfig) {
       });
     },
 
-    listInvestigations(): Promise<{ investigations: ApiInvestigation[] }> {
-      return request('/api/v1/investigations');
+    listInvestigations(query?: {
+      status?: 'open' | 'active' | 'processing' | 'completed' | 'archived';
+      q?: string;
+      limit?: number;
+      offset?: number;
+    }): Promise<{ investigations: ApiInvestigation[] }> {
+      const params = new URLSearchParams();
+      if (query?.status) params.set('status', query.status);
+      if (query?.q) params.set('q', query.q);
+      if (query?.limit !== undefined) params.set('limit', String(query.limit));
+      if (query?.offset !== undefined) params.set('offset', String(query.offset));
+      const qs = params.toString();
+      return request(`/api/v1/investigations${qs ? `?${qs}` : ''}`);
     },
 
     getInvestigation(
       investigationId: string,
     ): Promise<{ investigation: ApiInvestigation }> {
       return request(`/api/v1/investigations/${investigationId}`);
+    },
+
+    updateInvestigation(
+      investigationId: string,
+      input: Omit<UpdateInvestigationInput, 'contractVersion'>,
+    ): Promise<{ investigation: ApiInvestigation }> {
+      return request(`/api/v1/investigations/${investigationId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          ...input,
+          contractVersion: CONTRACT_VERSION,
+        }),
+      });
+    },
+
+    deleteInvestigation(
+      investigationId: string,
+    ): Promise<{ deleted: boolean; idempotent: boolean }> {
+      return request(`/api/v1/investigations/${investigationId}`, {
+        method: 'DELETE',
+      });
+    },
+
+    getAuditEvents(investigationId: string): Promise<{
+      investigationId: string;
+      auditEvents: ApiAuditEvent[];
+    }> {
+      return request(`/api/v1/investigations/${investigationId}/audit-events`);
+    },
+
+    updateAccountConsent(
+      input: Omit<UpdateExternalInferenceConsentInput, 'contractVersion'>,
+    ): Promise<{
+      scope: 'account';
+      consent: UpdateExternalInferenceConsentInput['consent'];
+      disclosureVersion: string;
+    }> {
+      return request('/api/v1/account/consent', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...input,
+          contractVersion: CONTRACT_VERSION,
+        }),
+      });
+    },
+
+    updateInvestigationConsent(
+      investigationId: string,
+      input: Omit<UpdateExternalInferenceConsentInput, 'contractVersion'>,
+    ): Promise<{
+      investigation: ApiInvestigation;
+      disclosureVersion: string;
+    }> {
+      return request(`/api/v1/investigations/${investigationId}/consent`, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...input,
+          contractVersion: CONTRACT_VERSION,
+        }),
+      });
     },
 
     requestUploadUrl(
@@ -194,6 +279,14 @@ export function createTrustLayerApiClient(config: ApiClientConfig) {
           evidenceId,
           contractVersion: CONTRACT_VERSION,
         }),
+      });
+    },
+
+    deleteEvidence(
+      evidenceId: string,
+    ): Promise<{ deleted: boolean; idempotent: boolean }> {
+      return request(`/api/v1/evidence/${evidenceId}`, {
+        method: 'DELETE',
       });
     },
 
@@ -266,6 +359,25 @@ export function createTrustLayerApiClient(config: ApiClientConfig) {
         throw new Error(`Report download failed (${res.status})`);
       }
       return res.blob();
+    },
+
+    sweepOutbox(
+      internalSecret: string,
+      limit = 20,
+    ): Promise<{
+      summary: {
+        claimed: number;
+        completed: number;
+        retried: number;
+        deadLettered: number;
+        skipped: number;
+      };
+    }> {
+      return request('/api/v1/internal/outbox/sweep', {
+        method: 'POST',
+        headers: { 'X-TrustLayer-Internal-Secret': internalSecret },
+        body: JSON.stringify({ limit }),
+      });
     },
   };
 }

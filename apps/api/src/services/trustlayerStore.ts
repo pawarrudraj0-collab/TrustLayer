@@ -137,6 +137,25 @@ export interface OutboxJobRecord {
   availableAt: string;
 }
 
+export interface AuditEventRecord {
+  id: string;
+  organizationId?: string;
+  investigationId?: string;
+  actorId?: string;
+  action: string;
+  targetTable?: string;
+  targetId?: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface InvestigationListFilter {
+  status?: InvestigationStatus;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface TrustLayerStore {
   getOrganizationRole(
     organizationId: string,
@@ -161,11 +180,23 @@ export interface TrustLayerStore {
     consent: ConsentUpdateParams;
   }): Promise<InvestigationRecord>;
 
-  listInvestigationsForUser(userId: string): Promise<InvestigationRecord[]>;
+  listInvestigationsForUser(
+    userId: string,
+    filter?: InvestigationListFilter,
+  ): Promise<InvestigationRecord[]>;
 
   getInvestigationById(
     investigationId: string,
   ): Promise<InvestigationRecord | null>;
+
+  updateInvestigation(
+    investigationId: string,
+    patch: {
+      title?: string;
+      description?: string;
+      status?: InvestigationStatus;
+    },
+  ): Promise<InvestigationRecord>;
 
   archiveInvestigation(investigationId: string): Promise<InvestigationRecord>;
 
@@ -192,6 +223,8 @@ export interface TrustLayerStore {
     targetId?: string;
     metadata?: Record<string, unknown>;
   }): Promise<void>;
+
+  listAuditEvents(investigationId: string): Promise<AuditEventRecord[]>;
 
   updateAccountConsent(
     userId: string,
@@ -244,6 +277,10 @@ export interface TrustLayerStore {
     sha256: string;
     byteSize: number;
   }): Promise<EvidenceItemRecord>;
+
+  fenceEvidenceOutboxJobs(evidenceId: string): Promise<number>;
+
+  deleteEvidenceItem(evidenceId: string): Promise<void>;
 
   enqueueOutboxJob(params: {
     investigationId: string;

@@ -13,11 +13,13 @@ import type { InvestigationRole, OrganizationRole } from '../middleware/auth.js'
 import type {
   AnalysisFindingRecord,
   AnalysisRunRecord,
+  AuditEventRecord,
   ConsentUpdateParams,
   EvidenceItemRecord,
   EvidenceRelationshipRecord,
   ExtractedEntityRecord,
   GraphNodeRecord,
+  InvestigationListFilter,
   InvestigationRecord,
   OutboxJobRecord,
   ReportRecord,
@@ -206,6 +208,7 @@ export function createSupabaseTrustLayerStore(
 
     async listInvestigationsForUser(
       userId: string,
+      filter: InvestigationListFilter = {},
     ): Promise<InvestigationRecord[]> {
       const client = factory.createServiceRoleClient();
       const { data: memberships, error: memError } = await client
@@ -219,12 +222,24 @@ export function createSupabaseTrustLayerStore(
       );
       if (ids.length === 0) return [];
 
-      const { data, error } = await client
+      let query = client
         .from('investigations')
         .select('*')
         .in('id', ids)
         .order('created_at', { ascending: false });
 
+      if (filter.status) {
+        query = query.eq('status', filter.status);
+      }
+      if (filter.q) {
+        const pattern = `%${filter.q}%`;
+        query = query.or(`title.ilike.${pattern},case_code.ilike.${pattern}`);
+      }
+      const limit = filter.limit ?? 20;
+      const offset = filter.offset ?? 0;
+      query = query.range(offset, offset + limit - 1);
+
+      const { data, error } = await query;
       if (error) throw new Error(error.message);
       return (data as DbInvestigationRow[]).map(mapInvestigation);
     },
@@ -241,6 +256,34 @@ export function createSupabaseTrustLayerStore(
 
       if (error) throw new Error(error.message);
       return data ? mapInvestigation(data as DbInvestigationRow) : null;
+    },
+
+    async updateInvestigation(
+      investigationId: string,
+      patch: {
+        title?: string;
+        description?: string;
+        status?: InvestigationStatus;
+      },
+    ): Promise<InvestigationRecord> {
+      const client = factory.createServiceRoleClient();
+      const updatePayload: Record<string, unknown> = {};
+      if (patch.title !== undefined) updatePayload['title'] = patch.title;
+      if (patch.description !== undefined)
+        updatePayload['description'] = patch.description;
+      if (patch.status !== undefined) updatePayload['status'] = patch.status;
+
+      const { data, error } = await client
+        .from('investigations')
+        .update(updatePayload)
+        .eq('id', investigationId)
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to update investigation');
+      }
+      return mapInvestigation(data as DbInvestigationRow);
     },
 
     async archiveInvestigation(
@@ -350,6 +393,48 @@ export function createSupabaseTrustLayerStore(
         metadata: params.metadata ?? {},
       });
       if (error) throw new Error(error.message);
+    },
+
+    async listAuditEvents(
+      investigationId: string,
+    ): Promise<AuditEventRecord[]> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('audit_logs')
+        .select('*')
+        .eq('investigation_id', investigationId)
+        .order('created_at', { ascending: true });
+
+      if (error) throw new Error(error.message);
+      return (
+        data as Array<{
+          id: string;
+          organization_id: string | null;
+          investigation_id: string | null;
+          actor_id: string | null;
+          action: string;
+          target_table: string | null;
+          target_id: string | null;
+          metadata: Record<string, unknown>;
+          created_at: string;
+        }>
+      ).map((row) => ({
+        id: row.id,
+        ...(row.organization_id !== null
+          ? { organizationId: row.organization_id }
+          : {}),
+        ...(row.investigation_id !== null
+          ? { investigationId: row.investigation_id }
+          : {}),
+        ...(row.actor_id !== null ? { actorId: row.actor_id } : {}),
+        action: row.action,
+        ...(row.target_table !== null
+          ? { targetTable: row.target_table }
+          : {}),
+        ...(row.target_id !== null ? { targetId: row.target_id } : {}),
+        metadata: row.metadata,
+        createdAt: row.created_at,
+      }));
     },
 
     async updateAccountConsent(
@@ -556,6 +641,28 @@ export function createSupabaseTrustLayerStore(
         );
       }
       return mapEvidence(data as DbEvidenceRow);
+    },
+
+    async fenceEvidenceOutboxJobs(evidenceId: string): Promise<number> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('outbox_jobs')
+        .update({ status: 'dead_letter' })
+        .contains('payload', { evidenceId })
+        .in('status', ['pending', 'claimed'])
+        .select('id');
+
+      if (error) throw new Error(error.message);
+      return data?.length ?? 0;
+    },
+
+    async deleteEvidenceItem(evidenceId: string): Promise<void> {
+      const client = factory.createServiceRoleClient();
+      const { error } = await client
+        .from('evidence_items')
+        .delete()
+        .eq('id', evidenceId);
+      if (error) throw new Error(error.message);
     },
 
     async enqueueOutboxJob(params): Promise<OutboxJobRecord> {

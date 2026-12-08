@@ -6,6 +6,15 @@ import {
   type WorkspaceViewState,
 } from '../views/renderInvestigationWorkspace.js';
 
+export function detectModalityFromMime(mimeType: string): Modality {
+  const mime = mimeType.toLowerCase();
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('audio/')) return 'audio';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime === 'application/pdf') return 'document';
+  return 'text';
+}
+
 export function mountTrustLayerApp(
   rootElement: HTMLElement,
   apiBaseUrl: string,
@@ -24,7 +33,11 @@ export function mountTrustLayerApp(
     findings: [],
     entities: [],
     relationships: [],
+    auditEvents: [],
     assessment: null,
+    accountExternalConsent: false,
+    filterQuery: '',
+    filterStatus: '',
     userEmail: null,
     authConfigured: authController?.isConfigured() ?? false,
   };
@@ -49,16 +62,19 @@ export function mountTrustLayerApp(
       { investigation },
       { evidenceItems, findings, assessment },
       graph,
+      audit,
     ] = await Promise.all([
       client.getInvestigation(investigationId),
       client.getFindings(investigationId),
       client.getInvestigationGraph(investigationId),
+      client.getAuditEvents(investigationId),
     ]);
     state.selectedInvestigation = investigation;
     state.evidenceItems = evidenceItems;
     state.findings = findings;
     state.entities = graph.entities;
     state.relationships = graph.relationships;
+    state.auditEvents = audit.auditEvents;
     state.assessment = assessment;
   }
 
@@ -73,12 +89,35 @@ export function mountTrustLayerApp(
         return;
       }
     }
-    const { investigations } = await client.listInvestigations();
+    const { investigations } = await client.listInvestigations({
+      ...(state.filterQuery ? { q: state.filterQuery } : {}),
+      ...(state.filterStatus
+        ? {
+            status: state.filterStatus as
+              | 'open'
+              | 'active'
+              | 'processing'
+              | 'completed'
+              | 'archived',
+          }
+        : {}),
+    });
     state.investigations = investigations;
-    if (state.selectedInvestigation) {
+    if (
+      state.selectedInvestigation &&
+      investigations.some((i) => i.id === state.selectedInvestigation?.id)
+    ) {
       await refreshSelected(state.selectedInvestigation.id);
     } else if (investigations[0]) {
       await refreshSelected(investigations[0].id);
+    } else {
+      state.selectedInvestigation = null;
+      state.evidenceItems = [];
+      state.findings = [];
+      state.entities = [];
+      state.relationships = [];
+      state.auditEvents = [];
+      state.assessment = null;
     }
     render();
   }
@@ -100,29 +139,62 @@ export function mountTrustLayerApp(
       });
     });
 
-    const signUpBtn = rootElement.querySelector<HTMLButtonElement>(
-      'button[data-action="auth-signup"]',
-    );
-    signUpBtn?.addEventListener('click', () => {
-      void runSafely(async () => {
-        if (!authController || !authForm) return;
-        const formData = new FormData(authForm);
-        const email = String(formData.get('email') ?? '').trim();
-        const password = String(formData.get('password') ?? '');
-        await authController.signUp(email, password);
-        state.statusMessage = 'Sign-up submitted; check email if confirmation is enabled';
-        render();
+    rootElement
+      .querySelector<HTMLButtonElement>('button[data-action="auth-signup"]')
+      ?.addEventListener('click', () => {
+        void runSafely(async () => {
+          if (!authController || !authForm) return;
+          const formData = new FormData(authForm);
+          const email = String(formData.get('email') ?? '').trim();
+          const password = String(formData.get('password') ?? '');
+          await authController.signUp(email, password);
+          state.statusMessage =
+            'Sign-up submitted; check email if confirmation is enabled';
+          render();
+        });
       });
-    });
 
-    const signOutBtn = rootElement.querySelector<HTMLButtonElement>(
-      'button[data-action="sign-out"]',
+    rootElement
+      .querySelector<HTMLButtonElement>('button[data-action="sign-out"]')
+      ?.addEventListener('click', () => {
+        void runSafely(async () => {
+          if (!authController) return;
+          await authController.signOut();
+          state.statusMessage = 'Signed out';
+          await reloadAll();
+        });
+      });
+
+    rootElement
+      .querySelector<HTMLInputElement>(
+        'input[data-action="toggle-account-consent"]',
+      )
+      ?.addEventListener('change', (event) => {
+        const checked = (event.target as HTMLInputElement).checked;
+        void runSafely(async () => {
+          await client.updateAccountConsent({
+            consent: {
+              allowExternalInference: checked,
+              allowThirdPartyProviders: false,
+              allowDerivedArtifactRetention: false,
+            },
+            disclosureVersion: '1.0.0',
+          });
+          state.accountExternalConsent = checked;
+          state.statusMessage = `Account external inference ${checked ? 'enabled' : 'disabled'}`;
+          render();
+        });
+      });
+
+    const filterForm = rootElement.querySelector<HTMLFormElement>(
+      'form[data-form="filter-investigations"]',
     );
-    signOutBtn?.addEventListener('click', () => {
+    filterForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
       void runSafely(async () => {
-        if (!authController) return;
-        await authController.signOut();
-        state.statusMessage = 'Signed out';
+        const formData = new FormData(filterForm);
+        state.filterQuery = String(formData.get('q') ?? '').trim();
+        state.filterStatus = String(formData.get('status') ?? '').trim();
         await reloadAll();
       });
     });
@@ -153,6 +225,44 @@ export function mountTrustLayerApp(
       });
     });
 
+    const editForm = rootElement.querySelector<HTMLFormElement>(
+      'form[data-form="edit-investigation"]',
+    );
+    editForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void runSafely(async () => {
+        if (!state.selectedInvestigation) return;
+        const formData = new FormData(editForm);
+        const title = String(formData.get('title') ?? '').trim();
+        const status = String(formData.get('status') ?? 'active') as
+          | 'active'
+          | 'archived';
+        const ext = formData.get('externalInferenceEnabled') === 'on';
+        await client.updateInvestigation(state.selectedInvestigation.id, {
+          ...(title ? { title } : {}),
+          status,
+          externalInferenceEnabled: ext,
+        });
+        state.statusMessage = 'Investigation updated';
+        await reloadAll();
+      });
+    });
+
+    rootElement
+      .querySelector<HTMLButtonElement>(
+        'button[data-action="delete-investigation"]',
+      )
+      ?.addEventListener('click', () => {
+        void runSafely(async () => {
+          if (!state.selectedInvestigation) return;
+          const id = state.selectedInvestigation.id;
+          await client.deleteInvestigation(id);
+          state.selectedInvestigation = null;
+          state.statusMessage = 'Investigation deleted';
+          await reloadAll();
+        });
+      });
+
     rootElement
       .querySelectorAll<HTMLButtonElement>(
         'button[data-action="select-investigation"]',
@@ -171,17 +281,29 @@ export function mountTrustLayerApp(
     const uploadForm = rootElement.querySelector<HTMLFormElement>(
       'form[data-form="upload-evidence"]',
     );
+    uploadForm?.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      uploadForm.classList.add('is-dragover');
+    });
+    uploadForm?.addEventListener('dragleave', () => {
+      uploadForm.classList.remove('is-dragover');
+    });
     uploadForm?.addEventListener('submit', (event) => {
       event.preventDefault();
       void runSafely(async () => {
         if (!state.selectedInvestigation) return;
         const formData = new FormData(uploadForm);
-        const modality = String(formData.get('modality') ?? 'image') as Modality;
+        const rawModality = String(formData.get('modality') ?? 'auto');
         const fileInput = uploadForm.querySelector<HTMLInputElement>(
           'input[name="file"]',
         );
         const file = fileInput?.files?.[0];
         if (!file) return;
+
+        const modality =
+          rawModality === 'auto'
+            ? detectModalityFromMime(file.type)
+            : (rawModality as Modality);
 
         const uploadMeta = await client.requestUploadUrl({
           investigationId: state.selectedInvestigation.id,
@@ -212,31 +334,47 @@ export function mountTrustLayerApp(
       });
     });
 
-    const analyzeBtn = rootElement.querySelector<HTMLButtonElement>(
-      'button[data-action="trigger-analysis"]',
-    );
-    analyzeBtn?.addEventListener('click', () => {
-      void runSafely(async () => {
-        if (!state.selectedInvestigation) return;
-        await client.triggerAnalysis(state.selectedInvestigation.id);
-        state.statusMessage = 'Analysis completed';
-        await refreshSelected(state.selectedInvestigation.id);
-        render();
+    rootElement
+      .querySelectorAll<HTMLButtonElement>('button[data-action="delete-evidence"]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const evId = btn.dataset['id'];
+          if (!evId || !state.selectedInvestigation) return;
+          const invId = state.selectedInvestigation.id;
+          void runSafely(async () => {
+            await client.deleteEvidence(evId);
+            state.statusMessage = 'Evidence deleted';
+            await refreshSelected(invId);
+            render();
+          });
+        });
       });
-    });
 
-    const correlateBtn = rootElement.querySelector<HTMLButtonElement>(
-      'button[data-action="trigger-correlation"]',
-    );
-    correlateBtn?.addEventListener('click', () => {
-      void runSafely(async () => {
-        if (!state.selectedInvestigation) return;
-        await client.correlateInvestigation(state.selectedInvestigation.id);
-        state.statusMessage = 'Correlation updated';
-        await refreshSelected(state.selectedInvestigation.id);
-        render();
+    rootElement
+      .querySelector<HTMLButtonElement>('button[data-action="trigger-analysis"]')
+      ?.addEventListener('click', () => {
+        void runSafely(async () => {
+          if (!state.selectedInvestigation) return;
+          await client.triggerAnalysis(state.selectedInvestigation.id);
+          state.statusMessage = 'Analysis completed';
+          await refreshSelected(state.selectedInvestigation.id);
+          render();
+        });
       });
-    });
+
+    rootElement
+      .querySelector<HTMLButtonElement>(
+        'button[data-action="trigger-correlation"]',
+      )
+      ?.addEventListener('click', () => {
+        void runSafely(async () => {
+          if (!state.selectedInvestigation) return;
+          await client.correlateInvestigation(state.selectedInvestigation.id);
+          state.statusMessage = 'Correlation updated';
+          await refreshSelected(state.selectedInvestigation.id);
+          render();
+        });
+      });
 
     rootElement
       .querySelectorAll<HTMLButtonElement>('button[data-action="export-report"]')

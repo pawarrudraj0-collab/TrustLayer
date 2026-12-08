@@ -15,10 +15,11 @@ def correlate_evidence(
     evidence_items: list[dict[str, Any]],
     entities: list[dict[str, Any]],
 ) -> tuple[list[EpistemicFindingResult], list[EvidenceRelationshipResult]]:
-    """Derive deterministic cross-evidence relationships from hashes and shared entities."""
+    """Derive deterministic cross-evidence relationships from hashes, entities, metadata, and timeline."""
     findings: list[EpistemicFindingResult] = []
     relationships: list[EvidenceRelationshipResult] = []
 
+    # 1. Exact SHA-256 hash matches
     by_sha: dict[str, list[str]] = defaultdict(list)
     for item in evidence_items:
         sha = item.get("sha256")
@@ -52,6 +53,7 @@ def correlate_evidence(
                 )
             )
 
+    # 2. Shared extracted entities
     by_entity: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
     for ent in entities:
         ev_id = ent.get("evidenceId")
@@ -96,6 +98,63 @@ def correlate_evidence(
                         "entityType": ent_type,
                         "entityValue": ent_val,
                         "evidenceIds": distinct_ev,
+                    },
+                )
+            )
+
+    # 3. Shared metadata signatures (producer/creator/brand)
+    by_meta: dict[str, list[str]] = defaultdict(list)
+    for item in evidence_items:
+        ev_id = item.get("id")
+        sig = item.get("metadataSignature")
+        if isinstance(ev_id, str) and isinstance(sig, str) and sig.strip():
+            by_meta[sig.strip()].append(ev_id)
+
+    for sig, ids in by_meta.items():
+        if len(ids) > 1:
+            for idx in range(len(ids) - 1):
+                relationships.append(
+                    EvidenceRelationshipResult(
+                        source_node_id=ids[idx],
+                        target_node_id=ids[idx + 1],
+                        relationship_type="SHARED_METADATA_SIGNATURE",
+                        epistemic_level="DERIVED_RELATION",
+                        weight=0.75,
+                        metadata={"signature": sig},
+                    )
+                )
+            findings.append(
+                EpistemicFindingResult(
+                    epistemic_level="DERIVED_RELATION",
+                    finding_code="SHARED_METADATA_SIGNATURE",
+                    summary=f"Found {len(ids)} items sharing metadata signature '{sig}'.",
+                    confidence=0.75,
+                    limitations=[
+                        "Shared software producer/brand metadata can arise from common tooling."
+                    ],
+                    payload={"signature": sig, "evidenceIds": ids},
+                )
+            )
+
+    # 4. Chronological timeline sequence across items with createdAt
+    dated = [
+        item
+        for item in evidence_items
+        if isinstance(item.get("id"), str) and isinstance(item.get("createdAt"), str)
+    ]
+    dated.sort(key=lambda x: str(x["createdAt"]))
+    if len(dated) > 1:
+        for idx in range(len(dated) - 1):
+            relationships.append(
+                EvidenceRelationshipResult(
+                    source_node_id=str(dated[idx]["id"]),
+                    target_node_id=str(dated[idx + 1]["id"]),
+                    relationship_type="TIMELINE_SEQUENCE",
+                    epistemic_level="DERIVED_RELATION",
+                    weight=0.5,
+                    metadata={
+                        "fromTimestamp": dated[idx]["createdAt"],
+                        "toTimestamp": dated[idx + 1]["createdAt"],
                     },
                 )
             )

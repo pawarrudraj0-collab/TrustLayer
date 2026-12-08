@@ -83,6 +83,12 @@ function createSlice2Harness() {
     async getInvestigationById(investigationId) {
       return investigations.get(investigationId) ?? null;
     },
+    async updateInvestigation(investigationId, patch) {
+      const inv = investigations.get(investigationId)!;
+      const updated = { ...inv, ...patch };
+      investigations.set(investigationId, updated);
+      return updated;
+    },
     async archiveInvestigation(investigationId) {
       const inv = investigations.get(investigationId)!;
       return { ...inv, status: 'archived' };
@@ -97,6 +103,9 @@ function createSlice2Harness() {
     async removeStorageObjects() {},
     async deleteInvestigationRecord() {},
     async writeAuditLog() {},
+    async listAuditEvents() {
+      return [];
+    },
     async updateAccountConsent() {},
     async getAccountConsent() {
       return {
@@ -157,6 +166,12 @@ function createSlice2Harness() {
       };
       evidence.set(rec.id, updated);
       return updated;
+    },
+    async fenceEvidenceOutboxJobs() {
+      return 0;
+    },
+    async deleteEvidenceItem(evidenceId) {
+      evidence.delete(evidenceId);
     },
     async enqueueOutboxJob(params) {
       const job: OutboxJobRecord = {

@@ -1,4 +1,4 @@
-"""Deterministic document (PDF) structural forensics analyzer."""
+"""Deterministic document (PDF & OOXML) structural forensics analyzer."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import re
 from app.common.models import EpistemicFindingResult
 
 _PDF_VERSION_RE = re.compile(rb"%PDF-(\d\.\d)")
+_PRODUCER_RE = re.compile(rb"/Producer\s*\(([^)]{1,120})\)")
+_CREATOR_RE = re.compile(rb"/Creator\s*\(([^)]{1,120})\)")
 
 
 def analyze_document(
@@ -17,15 +19,49 @@ def analyze_document(
     *,
     allow_external_inference: bool = False,
 ) -> list[EpistemicFindingResult]:
-    """Inspect PDF structure, incremental updates, and active-content markers."""
+    """Inspect PDF/OOXML structure, counts, metadata, and active-content markers."""
     sha256 = hashlib.sha256(data).hexdigest()
+
+    if data[:4] == b"PK\x03\x04":
+        return [
+            EpistemicFindingResult(
+                epistemic_level="OBSERVED_FACT",
+                finding_code="DOCUMENT_OOXML_OBSERVED",
+                summary=(
+                    f"Inspected ZIP/OOXML container '{display_name}' ({mime_type}, "
+                    f"{len(data)} bytes, SHA-256 {sha256[:12]}...)."
+                ),
+                confidence=1.0,
+                limitations=[
+                    "ZIP/OOXML header inspection does not parse embedded XML parts or macros."
+                ],
+                payload={
+                    "mimeType": mime_type,
+                    "byteSize": len(data),
+                    "sha256": sha256,
+                    "isZipContainer": True,
+                },
+            )
+        ]
+
     version_match = _PDF_VERSION_RE.search(data[:64])
     pdf_version = (
         version_match.group(1).decode("ascii") if version_match else "unknown"
     )
     eof_count = data.count(b"%%EOF")
+    obj_count = len(re.findall(rb"\b\d+\s+\d+\s+obj\b", data))
+    page_count = data.count(b"/Type /Page") - data.count(b"/Type /Pages")
+    annot_count = data.count(b"/Subtype /")
+    js_count = data.count(b"/JavaScript") + data.count(b"/JS")
+    launch_count = data.count(b"/Launch")
+    embedded_count = data.count(b"/EmbeddedFile")
     has_encrypt = b"/Encrypt" in data
-    has_js = b"/JavaScript" in data or b"/JS" in data or b"/OpenAction" in data
+    has_open_action = b"/OpenAction" in data
+
+    prod_m = _PRODUCER_RE.search(data)
+    crea_m = _CREATOR_RE.search(data)
+    producer = prod_m.group(1).decode("latin1", errors="replace") if prod_m else None
+    creator = crea_m.group(1).decode("latin1", errors="replace") if crea_m else None
 
     findings: list[EpistemicFindingResult] = [
         EpistemicFindingResult(
@@ -33,7 +69,8 @@ def analyze_document(
             finding_code="DOCUMENT_STRUCTURE_OBSERVED",
             summary=(
                 f"Inspected {mime_type} document '{display_name}' (PDF v{pdf_version}, "
-                f"{len(data)} bytes, {eof_count} %%EOF marker(s), SHA-256 {sha256[:12]}...)."
+                f"{len(data)} bytes, {obj_count} obj(s), {max(page_count, 0)} page(s), "
+                f"{eof_count} %%EOF marker(s))."
             ),
             confidence=1.0,
             limitations=[
@@ -45,8 +82,13 @@ def analyze_document(
                 "pdfVersion": pdf_version,
                 "byteSize": len(data),
                 "sha256": sha256,
+                "objectCount": obj_count,
+                "pageCount": max(page_count, 0),
+                "annotationCount": annot_count,
                 "eofMarkerCount": eof_count,
                 "hasEncrypt": has_encrypt,
+                "producer": producer,
+                "creator": creator,
             },
         )
     ]
@@ -69,21 +111,26 @@ def analyze_document(
             )
         )
 
-    if has_js:
+    if js_count > 0 or launch_count > 0 or embedded_count > 0 or has_open_action:
         findings.append(
             EpistemicFindingResult(
                 epistemic_level="DETECTOR_SIGNAL",
                 finding_code="PDF_ACTIVE_CONTENT_MARKERS",
                 summary=(
-                    "Detected active content dictionary keys (/JavaScript, /JS, or /OpenAction) "
-                    "in PDF byte stream."
+                    f"Detected active/embedded PDF keys (js={js_count}, launch={launch_count}, "
+                    f"embedded={embedded_count}, openAction={has_open_action})."
                 ),
                 confidence=0.8,
                 limitations=[
                     "Raw keyword scan does not parse PDF object streams; verify whether "
                     "the marker resides in an active action dictionary."
                 ],
-                payload={"hasActiveContentMarkers": True},
+                payload={
+                    "jsCount": js_count,
+                    "launchCount": launch_count,
+                    "embeddedFileCount": embedded_count,
+                    "hasOpenAction": has_open_action,
+                },
             )
         )
 

@@ -91,6 +91,13 @@ function createInMemoryHarness() {
     async getInvestigationById(investigationId) {
       return investigations.get(investigationId) ?? null;
     },
+    async updateInvestigation(investigationId, patch) {
+      const inv = investigations.get(investigationId);
+      if (!inv) throw new Error('Not found');
+      const updated = { ...inv, ...patch };
+      investigations.set(investigationId, updated);
+      return updated;
+    },
     async archiveInvestigation(investigationId) {
       const inv = investigations.get(investigationId);
       if (!inv) throw new Error('Not found');
@@ -144,6 +151,9 @@ function createInMemoryHarness() {
         action: params.action,
         ...(params.targetId !== undefined ? { targetId: params.targetId } : {}),
       });
+    },
+    async listAuditEvents() {
+      return [];
     },
     async updateAccountConsent(userId, _consent: ConsentUpdateParams) {
       auditLogs.push({ action: 'account.consent_updated', targetId: userId });
@@ -219,6 +229,12 @@ function createInMemoryHarness() {
       };
       evidence.set(rec.id, updated);
       return updated;
+    },
+    async fenceEvidenceOutboxJobs() {
+      return 0;
+    },
+    async deleteEvidenceItem(evidenceId) {
+      evidence.delete(evidenceId);
     },
     async enqueueOutboxJob(params) {
       const job: OutboxJobRecord = {

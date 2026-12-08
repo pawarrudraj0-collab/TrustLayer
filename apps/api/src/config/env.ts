@@ -16,6 +16,7 @@ export interface ApiConfig {
   externalInferenceEnabled: boolean;
   disclosureVersion: string;
   signedUploadTtlSeconds: number;
+  outboxPollIntervalMs: number;
 }
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
@@ -149,6 +150,13 @@ export function loadApiConfig(
       60,
       3600,
       'SIGNED_UPLOAD_TTL_SECONDS',
+    ),
+    outboxPollIntervalMs: parseIntInRange(
+      source['OUTBOX_POLL_INTERVAL_MS'],
+      0,
+      0,
+      3600000,
+      'OUTBOX_POLL_INTERVAL_MS',
     ),
   };
 }

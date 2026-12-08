@@ -51,6 +51,9 @@ function createSecurityTestApp(throwOnList = false) {
     async getInvestigationById() {
       return null;
     },
+    async updateInvestigation() {
+      throw new Error('Unused');
+    },
     async archiveInvestigation() {
       throw new Error('Unused');
     },
@@ -64,6 +67,9 @@ function createSecurityTestApp(throwOnList = false) {
     async removeStorageObjects() {},
     async deleteInvestigationRecord() {},
     async writeAuditLog() {},
+    async listAuditEvents() {
+      return [];
+    },
     async updateAccountConsent() {},
     async getAccountConsent() {
       return {
@@ -109,6 +115,10 @@ function createSecurityTestApp(throwOnList = false) {
     async markEvidenceUploaded() {
       throw new Error('Unused');
     },
+    async fenceEvidenceOutboxJobs() {
+      return 0;
+    },
+    async deleteEvidenceItem() {},
     async enqueueOutboxJob() {
       return {
         id: randomUUID(),

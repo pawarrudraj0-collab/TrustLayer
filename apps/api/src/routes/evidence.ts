@@ -185,5 +185,64 @@ export function createEvidenceRouter(
     }
   });
 
+  router.delete('/:id', async (req, res, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const evidenceId = req.params['id'];
+      if (
+        !evidenceId ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          evidenceId,
+        )
+      ) {
+        throw new ValidationError('Invalid evidenceId UUID');
+      }
+
+      const existing = await store.getEvidenceItemById(evidenceId);
+      if (!existing) {
+        res.status(200).json({
+          deleted: true,
+          idempotent: true,
+          evidenceId,
+        });
+        return;
+      }
+
+      await assertInvestigationRole(
+        store.getInvestigationRole.bind(store),
+        existing.investigationId,
+        auth.userId,
+        ['owner', 'editor'],
+      );
+
+      const fencedJobs = await store.fenceEvidenceOutboxJobs(evidenceId);
+      await store.removeStorageObjects([
+        { bucket: existing.storageBucket, key: existing.storageKey },
+      ]);
+      await store.deleteEvidenceItem(evidenceId);
+
+      await store.writeAuditLog({
+        investigationId: existing.investigationId,
+        actorId: auth.userId,
+        action: 'evidence.deleted',
+        targetTable: 'evidence_items',
+        targetId: evidenceId,
+        metadata: {
+          modality: existing.modality,
+          fencedOutboxJobs: fencedJobs,
+        },
+      });
+
+      res.status(200).json({
+        deleted: true,
+        idempotent: false,
+        evidenceId,
+        fencedOutboxJobs: fencedJobs,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   return router;
 }
