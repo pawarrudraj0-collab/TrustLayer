@@ -43,3 +43,10 @@ Evidence-first, multi-modal authenticity and provenance investigation platform.
   ```bash
   pnpm verify:live
   ```
+
+## Production & Deployment Notes
+
+- **Web (`apps/web`)**: Build static assets with `pnpm --filter @trustlayer/web build` (`dist-web/`) for Vercel/Cloudflare/static hosting. Set `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, and `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
+- **API (`apps/api`)**: Build with `pnpm --filter @trustlayer/api build` and start with `pnpm --filter @trustlayer/api start` (Node 20+). Keep `SUPABASE_SERVICE_ROLE_KEY` and `AI_ENGINE_SHARED_SECRET` strictly server-side.
+- **AI Engine (`services/ai-engine`)**: Run `python -m app.server` on an internal network with `AI_ENGINE_SHARED_SECRET` matching `apps/api`. For local speech-to-text, install `pip install -e ".[asr]"` and `ffmpeg`.
+- **External Inference**: Disabled by default (`EXTERNAL_INFERENCE_ENABLED=false`). Requires server config + account opt-in + investigation opt-in (triple-lock) before any redacted summary is sent externally.

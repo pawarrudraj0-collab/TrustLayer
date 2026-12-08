@@ -20,15 +20,23 @@ async function main(): Promise<void> {
   const factory = createSupabaseClientFactory(config);
   const serviceClient = factory.createServiceRoleClient();
 
-  // 1. Verify database connectivity & 17-table schema presence
-  const { error: dbError } = await serviceClient
-    .from('investigations')
-    .select('id')
-    .limit(1);
-  if (dbError) {
-    throw new Error(`Database smoke check failed: ${dbError.message}`);
+  // 1. Verify database connectivity & core schema tables
+  const tablesToCheck = ['investigations', 'outbox_jobs', 'audit_logs'] as const;
+  for (const table of tablesToCheck) {
+    const { error } = await serviceClient.from(table).select('id').limit(1);
+    if (error) {
+      throw new Error(`Database smoke check failed on '${table}': ${error.message}`);
+    }
   }
-  console.log('[verify:live] Database connectivity & investigations table OK.');
+
+  // Verify RPC function presence without mutating data
+  const { error: rpcError } = await serviceClient.rpc('fn_is_org_member', {
+    p_org_id: randomUUID(),
+  });
+  if (rpcError) {
+    throw new Error(`RPC smoke check failed: ${rpcError.message}`);
+  }
+  console.log('[verify:live] Database connectivity, core tables, and RPCs OK.');
 
   // 2. Verify private storage bucket signed upload URL & cleanup
   const smokeKey = `_smoke/${randomUUID()}.png`;
@@ -64,9 +72,15 @@ async function main(): Promise<void> {
   console.log(
     `[verify:live] Private bucket '${config.storageBucketEvidence}' signed upload & cleanup OK.`,
   );
+  console.log(
+    `[verify:live] Readiness summary: externalInferenceEnabled=${diagnostics.readiness.externalInferenceEnabled}, redisConfigured=${diagnostics.readiness.redisConfigured}`,
+  );
 }
 
 main().catch((err) => {
-  console.error('[verify:live] FAILED:', err);
+  console.error(
+    '[verify:live] FAILED:',
+    err instanceof Error ? err.message : 'Unknown error',
+  );
   process.exit(1);
 });
