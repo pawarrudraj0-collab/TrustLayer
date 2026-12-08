@@ -1,0 +1,99 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    devDependencies:
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  apps/api:
+    dependencies:
+      '@trustlayer/shared-types':
+        specifier: workspace:*
+        version: link:../../packages/shared-types
+      '@trustlayer/validation':
+        specifier: workspace:*
+        version: link:../../packages/validation
+    devDependencies:
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  apps/web:
+    dependencies:
+      '@trustlayer/api-client':
+        specifier: workspace:*
+        version: link:../../packages/api-client
+      '@trustlayer/shared-types':
+        specifier: workspace:*
+        version: link:../../packages/shared-types
+      '@trustlayer/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
+      '@trustlayer/validation':
+        specifier: workspace:*
+        version: link:../../packages/validation
+    devDependencies:
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  packages/api-client:
+    dependencies:
+      '@trustlayer/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
+      '@trustlayer/validation':
+        specifier: workspace:*
+        version: link:../validation
+    devDependencies:
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  packages/shared-types:
+    devDependencies:
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  packages/ui:
+    devDependencies:
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  packages/validation:
+    dependencies:
+      '@trustlayer/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
+    devDependencies:
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+packages:
+
+  typescript@5.9.3:
+    resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
+    engines: {node: '>=14.17'}
+    hasBin: true
+
+  zod@3.25.76:
+    resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
+
+snapshots:
+
+  typescript@5.9.3: {}
+
+  zod@3.25.76: {}

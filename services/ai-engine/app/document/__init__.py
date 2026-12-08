@@ -1,0 +1,1 @@
+"""Document modality analysis module."""

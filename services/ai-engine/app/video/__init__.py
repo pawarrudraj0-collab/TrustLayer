@@ -1,0 +1,1 @@
+"""Video modality analysis module."""
