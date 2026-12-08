@@ -8,11 +8,16 @@ import { computeSha256 } from '../src/lib/magicBytes.js';
 import { RedisOutboxDispatcher } from '../src/lib/redisOutbox.js';
 import type { SupabaseClientFactory } from '../src/lib/supabase.js';
 import type { InvestigationRole } from '../src/middleware/auth.js';
+import { createAiEngineClient } from '../src/services/aiEngineClient.js';
 import type {
+  AnalysisFindingRecord,
+  AnalysisRunRecord,
   ConsentUpdateParams,
   EvidenceItemRecord,
   InvestigationRecord,
   OutboxJobRecord,
+  ReportRecord,
+  TrustAssessmentRecord,
   TrustLayerStore,
 } from '../src/services/trustlayerStore.js';
 
@@ -26,6 +31,10 @@ function createInMemoryHarness() {
   const evidence = new Map<string, EvidenceItemRecord>();
   const storage = new Map<string, Buffer>();
   const outboxJobs: OutboxJobRecord[] = [];
+  const runs: AnalysisRunRecord[] = [];
+  const findings: AnalysisFindingRecord[] = [];
+  const assessments: TrustAssessmentRecord[] = [];
+  const reports = new Map<string, ReportRecord>();
   const auditLogs: Array<{ action: string; targetId?: string }> = [];
   let seq = 0;
 
@@ -172,10 +181,18 @@ function createInMemoryHarness() {
     async getEvidenceItemById(evidenceId) {
       return evidence.get(evidenceId) ?? null;
     },
+    async listEvidenceForInvestigation(investigationId) {
+      return [...evidence.values()].filter(
+        (e) => e.investigationId === investigationId,
+      );
+    },
     async downloadStorageObject(bucket, storageKey) {
       const buf = storage.get(`${bucket}/${storageKey}`);
       if (!buf) throw new Error('Missing object');
       return buf;
+    },
+    async uploadStorageObject(bucket, storageKey, content) {
+      storage.set(`${bucket}/${storageKey}`, content);
     },
     async markEvidenceUploaded(params) {
       const rec = evidence.get(params.evidenceId);
@@ -200,6 +217,89 @@ function createInMemoryHarness() {
       outboxJobs.push(job);
       return job;
     },
+    async createAnalysisRun(params) {
+      const run: AnalysisRunRecord = {
+        id: randomUUID(),
+        investigationId: params.investigationId,
+        ...(params.evidenceItemId !== undefined
+          ? { evidenceItemId: params.evidenceItemId }
+          : {}),
+        pipelineName: params.pipelineName,
+        status: 'running',
+        usedExternalInference: params.usedExternalInference,
+        createdAt: new Date().toISOString(),
+      };
+      runs.push(run);
+      return run;
+    },
+    async completeAnalysisRun(runId) {
+      const found = runs.find((r) => r.id === runId);
+      if (!found) throw new Error('Run not found');
+      found.status = 'completed';
+      found.completedAt = new Date().toISOString();
+      return found;
+    },
+    async saveAnalysisFindings(params) {
+      const saved = params.findings.map((f) => ({
+        id: randomUUID(),
+        investigationId: params.investigationId,
+        runId: params.runId,
+        ...(params.evidenceItemId !== undefined
+          ? { evidenceItemId: params.evidenceItemId }
+          : {}),
+        epistemicLevel: f.epistemicLevel,
+        findingCode: f.findingCode,
+        summary: f.summary,
+        confidence: f.confidence,
+        limitations: f.limitations,
+        payload: f.payload,
+        createdAt: new Date().toISOString(),
+      }));
+      findings.push(...saved);
+      return saved;
+    },
+    async listAnalysisFindings(investigationId) {
+      return findings.filter((f) => f.investigationId === investigationId);
+    },
+    async saveTrustAssessment(params) {
+      const rec: TrustAssessmentRecord = {
+        id: randomUUID(),
+        investigationId: params.investigationId,
+        trustVerdict: params.trustVerdict,
+        coordinatedSyntheticStatus: params.coordinatedSyntheticStatus,
+        rationale: params.rationale,
+        limitations: params.limitations,
+        contractVersion: '1.0.0',
+        createdAt: new Date().toISOString(),
+      };
+      assessments.push(rec);
+      return rec;
+    },
+    async getLatestTrustAssessment(investigationId) {
+      const matching = assessments.filter(
+        (a) => a.investigationId === investigationId,
+      );
+      return matching.at(-1) ?? null;
+    },
+    async createReportRecord(params) {
+      const rec: ReportRecord = {
+        id: params.id,
+        investigationId: params.investigationId,
+        ...(params.assessmentId !== undefined
+          ? { assessmentId: params.assessmentId }
+          : {}),
+        format: params.format,
+        storageBucket: params.storageBucket,
+        storageKey: params.storageKey,
+        generatedBy: params.generatedBy,
+        createdAt: new Date().toISOString(),
+      };
+      reports.set(rec.id, rec);
+      return rec;
+    },
+    async getReportById(reportId) {
+      return reports.get(reportId) ?? null;
+    },
   };
 
   const supabaseFactory: SupabaseClientFactory = {
@@ -222,7 +322,8 @@ function createInMemoryHarness() {
 
   const config = loadApiConfig({});
   const dispatcher = new RedisOutboxDispatcher(undefined);
-  const app = createApp({ config, supabaseFactory, store, dispatcher });
+  const aiEngine = createAiEngineClient(config);
+  const app = createApp({ config, supabaseFactory, store, dispatcher, aiEngine });
 
   return { app, storage, outboxJobs, auditLogs };
 }

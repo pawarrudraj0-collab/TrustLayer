@@ -1,14 +1,221 @@
-import type { ContractVersion } from '@trustlayer/shared-types';
+import type {
+  ContractVersion,
+  CoordinatedSyntheticStatus,
+  EpistemicLevel,
+  InvestigationStatus,
+  Modality,
+  TrustVerdict,
+} from '@trustlayer/shared-types';
 import { CONTRACT_VERSION } from '@trustlayer/shared-types';
+import type {
+  CompleteUploadInput,
+  CreateInvestigationInput,
+  RequestUploadUrlInput,
+} from '@trustlayer/validation';
 
 export interface ApiClientConfig {
   baseUrl: string;
   contractVersion?: ContractVersion;
+  getAccessToken?: () => string | null | Promise<string | null>;
 }
 
 export function createApiClientConfig(baseUrl: string): ApiClientConfig {
   return {
-    baseUrl,
+    baseUrl: baseUrl.replace(/\/+$/, ''),
     contractVersion: CONTRACT_VERSION,
+  };
+}
+
+export interface ApiInvestigation {
+  id: string;
+  organizationId: string;
+  caseCode: string;
+  title: string;
+  description?: string;
+  status: InvestigationStatus;
+  allowExternalInference: boolean;
+  allowThirdPartyProviders: boolean;
+  allowDerivedArtifactRetention: boolean;
+  contractVersion: ContractVersion;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApiEvidenceItem {
+  id: string;
+  investigationId: string;
+  modality: Modality;
+  displayName: string;
+  mimeType: string;
+  byteSize: number;
+  sha256?: string;
+  storageBucket: string;
+  storageKey: string;
+  uploadStatus: 'awaiting_upload' | 'uploaded' | 'verified' | 'failed';
+  createdAt: string;
+}
+
+export interface ApiFinding {
+  id: string;
+  investigationId: string;
+  runId: string;
+  evidenceItemId?: string;
+  epistemicLevel: EpistemicLevel;
+  findingCode: string;
+  summary: string;
+  confidence: number | null;
+  limitations: string[];
+  createdAt: string;
+}
+
+export interface ApiAssessment {
+  id: string;
+  investigationId: string;
+  trustVerdict: TrustVerdict;
+  coordinatedSyntheticStatus: CoordinatedSyntheticStatus;
+  rationale: string;
+  limitations: string[];
+  createdAt: string;
+}
+
+export interface ApiReportResponse {
+  report: {
+    id: string;
+    investigationId: string;
+    format: 'json' | 'pdf' | 'markdown';
+    createdAt: string;
+  };
+  downloadPath: string;
+}
+
+export function createTrustLayerApiClient(config: ApiClientConfig) {
+  const baseUrl = config.baseUrl.replace(/\/+$/, '');
+
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const token = config.getAccessToken
+      ? await config.getAccessToken()
+      : null;
+    const headers = new Headers(init.headers);
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    if (init.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+
+    const res = await fetch(`${baseUrl}${path}`, { ...init, headers });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`TrustLayer API ${res.status}: ${text}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  return {
+    createInvestigation(
+      input: Omit<CreateInvestigationInput, 'contractVersion'>,
+    ): Promise<{ investigation: ApiInvestigation }> {
+      return request('/api/v1/investigations', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...input,
+          contractVersion: CONTRACT_VERSION,
+        }),
+      });
+    },
+
+    listInvestigations(): Promise<{ investigations: ApiInvestigation[] }> {
+      return request('/api/v1/investigations');
+    },
+
+    getInvestigation(
+      investigationId: string,
+    ): Promise<{ investigation: ApiInvestigation }> {
+      return request(`/api/v1/investigations/${investigationId}`);
+    },
+
+    requestUploadUrl(
+      input: Omit<RequestUploadUrlInput, 'contractVersion'>,
+    ): Promise<{
+      evidenceId: string;
+      investigationId: string;
+      storageBucket: string;
+      storageKey: string;
+      signedUploadUrl: string;
+      expiresInSeconds: number;
+      status: string;
+    }> {
+      return request('/api/v1/evidence/upload-url', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...input,
+          contractVersion: CONTRACT_VERSION,
+        }),
+      });
+    },
+
+    completeUpload(
+      evidenceId: string,
+      input: Omit<CompleteUploadInput, 'contractVersion' | 'evidenceId'>,
+    ): Promise<{ evidence: ApiEvidenceItem; outboxJobId: string }> {
+      return request(`/api/v1/evidence/${evidenceId}/complete`, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...input,
+          evidenceId,
+          contractVersion: CONTRACT_VERSION,
+        }),
+      });
+    },
+
+    triggerAnalysis(
+      investigationId: string,
+      evidenceId?: string,
+    ): Promise<{
+      investigationId: string;
+      findings: ApiFinding[];
+      assessment: ApiAssessment | null;
+    }> {
+      return request(`/api/v1/investigations/${investigationId}/analyze`, {
+        method: 'POST',
+        body: JSON.stringify(evidenceId ? { evidenceId } : {}),
+      });
+    },
+
+    getFindings(investigationId: string): Promise<{
+      investigationId: string;
+      evidenceItems: ApiEvidenceItem[];
+      findings: ApiFinding[];
+      assessment: ApiAssessment | null;
+    }> {
+      return request(`/api/v1/investigations/${investigationId}/findings`);
+    },
+
+    generateReport(
+      investigationId: string,
+      format: 'json' | 'pdf',
+    ): Promise<ApiReportResponse> {
+      return request(`/api/v1/investigations/${investigationId}/reports`, {
+        method: 'POST',
+        body: JSON.stringify({ format }),
+      });
+    },
+
+    async downloadReport(reportId: string): Promise<Blob> {
+      const token = config.getAccessToken
+        ? await config.getAccessToken()
+        : null;
+      const headers = new Headers();
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+      const res = await fetch(`${baseUrl}/api/v1/reports/${reportId}/download`, {
+        headers,
+      });
+      if (!res.ok) {
+        throw new Error(`Report download failed (${res.status})`);
+      }
+      return res.blob();
+    },
   };
 }

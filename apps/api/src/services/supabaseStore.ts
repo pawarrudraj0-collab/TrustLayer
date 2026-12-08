@@ -1,12 +1,24 @@
-import type { ContractVersion, InvestigationStatus, Modality } from '@trustlayer/shared-types';
+import {
+  CONTRACT_VERSION,
+  type ContractVersion,
+  type CoordinatedSyntheticStatus,
+  type EpistemicLevel,
+  type InvestigationStatus,
+  type Modality,
+  type TrustVerdict,
+} from '@trustlayer/shared-types';
 import { NotFoundError } from '../lib/errors.js';
 import type { SupabaseClientFactory } from '../lib/supabase.js';
 import type { InvestigationRole } from '../middleware/auth.js';
 import type {
+  AnalysisFindingRecord,
+  AnalysisRunRecord,
   ConsentUpdateParams,
   EvidenceItemRecord,
   InvestigationRecord,
   OutboxJobRecord,
+  ReportRecord,
+  TrustAssessmentRecord,
   TrustLayerStore,
 } from './trustlayerStore.js';
 
@@ -436,6 +448,20 @@ export function createSupabaseTrustLayerStore(
       return data ? mapEvidence(data as DbEvidenceRow) : null;
     },
 
+    async listEvidenceForInvestigation(
+      investigationId: string,
+    ): Promise<EvidenceItemRecord[]> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('evidence_items')
+        .select('*')
+        .eq('investigation_id', investigationId)
+        .order('created_at', { ascending: true });
+
+      if (error) throw new Error(error.message);
+      return (data as DbEvidenceRow[]).map(mapEvidence);
+    },
+
     async downloadStorageObject(
       bucket: string,
       storageKey: string,
@@ -452,6 +478,19 @@ export function createSupabaseTrustLayerStore(
       }
       const arrayBuf = await data.arrayBuffer();
       return Buffer.from(arrayBuf);
+    },
+
+    async uploadStorageObject(
+      bucket: string,
+      storageKey: string,
+      content: Buffer,
+      contentType: string,
+    ): Promise<void> {
+      const client = factory.createServiceRoleClient();
+      const { error } = await client.storage
+        .from(bucket)
+        .upload(storageKey, content, { contentType, upsert: true });
+      if (error) throw new Error(error.message);
     },
 
     async markEvidenceUploaded(params): Promise<EvidenceItemRecord> {
@@ -504,6 +543,340 @@ export function createSupabaseTrustLayerStore(
         jobType: row.job_type,
         payload: row.payload,
         status: row.status,
+      };
+    },
+
+    async createAnalysisRun(params): Promise<AnalysisRunRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('analysis_runs')
+        .insert({
+          investigation_id: params.investigationId,
+          evidence_item_id: params.evidenceItemId ?? null,
+          pipeline_name: params.pipelineName,
+          status: 'running',
+          used_external_inference: params.usedExternalInference,
+          started_at: new Date().toISOString(),
+        })
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to create analysis run');
+      }
+      const row = data as {
+        id: string;
+        investigation_id: string;
+        evidence_item_id: string | null;
+        pipeline_name: string;
+        status: AnalysisRunRecord['status'];
+        used_external_inference: boolean;
+        created_at: string;
+        completed_at: string | null;
+      };
+      return {
+        id: row.id,
+        investigationId: row.investigation_id,
+        ...(row.evidence_item_id !== null
+          ? { evidenceItemId: row.evidence_item_id }
+          : {}),
+        pipelineName: row.pipeline_name,
+        status: row.status,
+        usedExternalInference: row.used_external_inference,
+        createdAt: row.created_at,
+        ...(row.completed_at !== null
+          ? { completedAt: row.completed_at }
+          : {}),
+      };
+    },
+
+    async completeAnalysisRun(runId: string): Promise<AnalysisRunRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('analysis_runs')
+        .update({
+          status: 'completed',
+          completed_at: new Date().toISOString(),
+        })
+        .eq('id', runId)
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to complete analysis run');
+      }
+      const row = data as {
+        id: string;
+        investigation_id: string;
+        evidence_item_id: string | null;
+        pipeline_name: string;
+        status: AnalysisRunRecord['status'];
+        used_external_inference: boolean;
+        created_at: string;
+        completed_at: string | null;
+      };
+      return {
+        id: row.id,
+        investigationId: row.investigation_id,
+        ...(row.evidence_item_id !== null
+          ? { evidenceItemId: row.evidence_item_id }
+          : {}),
+        pipelineName: row.pipeline_name,
+        status: row.status,
+        usedExternalInference: row.used_external_inference,
+        createdAt: row.created_at,
+        ...(row.completed_at !== null
+          ? { completedAt: row.completed_at }
+          : {}),
+      };
+    },
+
+    async saveAnalysisFindings(params): Promise<AnalysisFindingRecord[]> {
+      if (params.findings.length === 0) return [];
+      const client = factory.createServiceRoleClient();
+      const rows = params.findings.map((f) => ({
+        investigation_id: params.investigationId,
+        run_id: params.runId,
+        evidence_item_id: params.evidenceItemId ?? null,
+        epistemic_level: f.epistemicLevel,
+        finding_code: f.findingCode,
+        summary: f.summary,
+        confidence: f.confidence,
+        payload: { ...f.payload, limitations: f.limitations },
+      }));
+
+      const { data, error } = await client
+        .from('analysis_findings')
+        .insert(rows)
+        .select('*');
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to save analysis findings');
+      }
+
+      return (
+        data as Array<{
+          id: string;
+          investigation_id: string;
+          run_id: string;
+          evidence_item_id: string | null;
+          epistemic_level: EpistemicLevel;
+          finding_code: string;
+          summary: string;
+          confidence: number | null;
+          payload: Record<string, unknown>;
+          created_at: string;
+        }>
+      ).map((row) => ({
+        id: row.id,
+        investigationId: row.investigation_id,
+        runId: row.run_id,
+        ...(row.evidence_item_id !== null
+          ? { evidenceItemId: row.evidence_item_id }
+          : {}),
+        epistemicLevel: row.epistemic_level,
+        findingCode: row.finding_code,
+        summary: row.summary,
+        confidence: row.confidence,
+        limitations: Array.isArray(row.payload['limitations'])
+          ? (row.payload['limitations'] as string[])
+          : [],
+        payload: row.payload,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async listAnalysisFindings(
+      investigationId: string,
+    ): Promise<AnalysisFindingRecord[]> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('analysis_findings')
+        .select('*')
+        .eq('investigation_id', investigationId)
+        .order('created_at', { ascending: true });
+
+      if (error) throw new Error(error.message);
+      return (
+        data as Array<{
+          id: string;
+          investigation_id: string;
+          run_id: string;
+          evidence_item_id: string | null;
+          epistemic_level: EpistemicLevel;
+          finding_code: string;
+          summary: string;
+          confidence: number | null;
+          payload: Record<string, unknown>;
+          created_at: string;
+        }>
+      ).map((row) => ({
+        id: row.id,
+        investigationId: row.investigation_id,
+        runId: row.run_id,
+        ...(row.evidence_item_id !== null
+          ? { evidenceItemId: row.evidence_item_id }
+          : {}),
+        epistemicLevel: row.epistemic_level,
+        findingCode: row.finding_code,
+        summary: row.summary,
+        confidence: row.confidence,
+        limitations: Array.isArray(row.payload['limitations'])
+          ? (row.payload['limitations'] as string[])
+          : [],
+        payload: row.payload,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async saveTrustAssessment(params): Promise<TrustAssessmentRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('trust_assessments')
+        .insert({
+          investigation_id: params.investigationId,
+          trust_verdict: params.trustVerdict,
+          coordinated_synthetic_status: params.coordinatedSyntheticStatus,
+          rationale: params.rationale,
+          contract_version: CONTRACT_VERSION,
+          created_by: params.createdBy,
+        })
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to save trust assessment');
+      }
+      const row = data as {
+        id: string;
+        investigation_id: string;
+        trust_verdict: TrustVerdict;
+        coordinated_synthetic_status: CoordinatedSyntheticStatus;
+        rationale: string;
+        contract_version: ContractVersion;
+        created_at: string;
+      };
+      return {
+        id: row.id,
+        investigationId: row.investigation_id,
+        trustVerdict: row.trust_verdict,
+        coordinatedSyntheticStatus: row.coordinated_synthetic_status,
+        rationale: row.rationale,
+        limitations: params.limitations,
+        contractVersion: row.contract_version,
+        createdAt: row.created_at,
+      };
+    },
+
+    async getLatestTrustAssessment(
+      investigationId: string,
+    ): Promise<TrustAssessmentRecord | null> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('trust_assessments')
+        .select('*')
+        .eq('investigation_id', investigationId)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      if (!data) return null;
+      const row = data as {
+        id: string;
+        investigation_id: string;
+        trust_verdict: TrustVerdict;
+        coordinated_synthetic_status: CoordinatedSyntheticStatus;
+        rationale: string;
+        contract_version: ContractVersion;
+        created_at: string;
+      };
+      return {
+        id: row.id,
+        investigationId: row.investigation_id,
+        trustVerdict: row.trust_verdict,
+        coordinatedSyntheticStatus: row.coordinated_synthetic_status,
+        rationale: row.rationale,
+        limitations: [],
+        contractVersion: row.contract_version,
+        createdAt: row.created_at,
+      };
+    },
+
+    async createReportRecord(params): Promise<ReportRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('reports')
+        .insert({
+          id: params.id,
+          investigation_id: params.investigationId,
+          assessment_id: params.assessmentId ?? null,
+          format: params.format,
+          storage_bucket: params.storageBucket,
+          storage_key: params.storageKey,
+          generated_by: params.generatedBy,
+        })
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to create report record');
+      }
+      const row = data as {
+        id: string;
+        investigation_id: string;
+        assessment_id: string | null;
+        format: 'json' | 'pdf' | 'markdown';
+        storage_bucket: string;
+        storage_key: string;
+        generated_by: string;
+        created_at: string;
+      };
+      return {
+        id: row.id,
+        investigationId: row.investigation_id,
+        ...(row.assessment_id !== null
+          ? { assessmentId: row.assessment_id }
+          : {}),
+        format: row.format,
+        storageBucket: row.storage_bucket,
+        storageKey: row.storage_key,
+        generatedBy: row.generated_by,
+        createdAt: row.created_at,
+      };
+    },
+
+    async getReportById(reportId: string): Promise<ReportRecord | null> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('reports')
+        .select('*')
+        .eq('id', reportId)
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      if (!data) return null;
+      const row = data as {
+        id: string;
+        investigation_id: string;
+        assessment_id: string | null;
+        format: 'json' | 'pdf' | 'markdown';
+        storage_bucket: string;
+        storage_key: string;
+        generated_by: string;
+        created_at: string;
+      };
+      return {
+        id: row.id,
+        investigationId: row.investigation_id,
+        ...(row.assessment_id !== null
+          ? { assessmentId: row.assessment_id }
+          : {}),
+        format: row.format,
+        storageBucket: row.storage_bucket,
+        storageKey: row.storage_key,
+        generatedBy: row.generated_by,
+        createdAt: row.created_at,
       };
     },
   };

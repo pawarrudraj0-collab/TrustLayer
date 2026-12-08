@@ -9,6 +9,8 @@ import { createAccountRouter } from './routes/account.js';
 import { createEvidenceRouter } from './routes/evidence.js';
 import { createHealthRouter } from './routes/health.js';
 import { createInvestigationsRouter } from './routes/investigations.js';
+import { createReportsRouter } from './routes/reports.js';
+import type { AiEngineClient } from './services/aiEngineClient.js';
 import type { TrustLayerStore } from './services/trustlayerStore.js';
 
 export interface AppDependencies {
@@ -16,6 +18,7 @@ export interface AppDependencies {
   supabaseFactory: SupabaseClientFactory;
   store: TrustLayerStore;
   dispatcher: OutboxDispatcher;
+  aiEngine: AiEngineClient;
 }
 
 export function createApp(deps: AppDependencies): Express {
@@ -31,13 +34,14 @@ export function createApp(deps: AppDependencies): Express {
   v1.use(requireAuth);
   v1.use(
     '/investigations',
-    createInvestigationsRouter(deps.store, deps.config.disclosureVersion),
+    createInvestigationsRouter(deps.store, deps.aiEngine, deps.config),
   );
   v1.use('/account', createAccountRouter(deps.store));
   v1.use(
     '/evidence',
     createEvidenceRouter(deps.store, deps.dispatcher, deps.config),
   );
+  v1.use('/reports', createReportsRouter(deps.store));
 
   app.use('/api/v1', v1);
   app.use(errorHandler);

@@ -17,12 +17,14 @@
     "@trustlayer/validation": "workspace:*",
     "cors": "^2.8.5",
     "express": "^4.21.2",
-    "ioredis": "^5.4.2"
+    "ioredis": "^5.4.2",
+    "pdfkit": "^0.15.1"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.2",
+    "@types/pdfkit": "^0.13.7",
     "typescript": "^5.7.2"
   }
 }

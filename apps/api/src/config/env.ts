@@ -8,6 +8,8 @@ export interface ApiConfig {
   supabaseServiceRoleKey: string | undefined;
   storageBucketEvidence: string;
   redisUrl: string | undefined;
+  aiEngineBaseUrl: string | undefined;
+  aiEngineTimeoutMs: number;
   externalInferenceEnabled: boolean;
   disclosureVersion: string;
   signedUploadTtlSeconds: number;
@@ -65,6 +67,14 @@ export function loadApiConfig(
     storageBucketEvidence:
       optionalStr(env['STORAGE_BUCKET_EVIDENCE']) ?? 'trustlayer-evidence',
     redisUrl: optionalStr(env['REDIS_URL']),
+    aiEngineBaseUrl: optionalStr(env['AI_ENGINE_BASE_URL']),
+    aiEngineTimeoutMs: parseIntInRange(
+      env['AI_ENGINE_TIMEOUT_MS'],
+      10000,
+      500,
+      60000,
+      'AI_ENGINE_TIMEOUT_MS',
+    ),
     externalInferenceEnabled: parseBool(
       env['EXTERNAL_INFERENCE_ENABLED'],
       false,

@@ -2,18 +2,21 @@ import { createApp } from './app.js';
 import { loadApiConfig } from './config/env.js';
 import { RedisOutboxDispatcher } from './lib/redisOutbox.js';
 import { createSupabaseClientFactory } from './lib/supabase.js';
+import { createAiEngineClient } from './services/aiEngineClient.js';
 import { createSupabaseTrustLayerStore } from './services/supabaseStore.js';
 
 const config = loadApiConfig();
 const supabaseFactory = createSupabaseClientFactory(config);
 const store = createSupabaseTrustLayerStore(supabaseFactory);
 const dispatcher = new RedisOutboxDispatcher(config.redisUrl);
+const aiEngine = createAiEngineClient(config);
 
 const app = createApp({
   config,
   supabaseFactory,
   store,
   dispatcher,
+  aiEngine,
 });
 
 const server = app.listen(config.port, config.host, () => {

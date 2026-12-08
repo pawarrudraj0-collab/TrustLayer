@@ -1,14 +1,26 @@
+import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import {
   createInvestigationSchema,
   updateExternalInferenceConsentSchema,
 } from '@trustlayer/validation';
+import type { ApiConfig } from '../config/env.js';
 import { NotFoundError, ValidationError } from '../lib/errors.js';
 import {
   assertInvestigationRole,
   getAuthContext,
 } from '../middleware/auth.js';
-import type { TrustLayerStore } from '../services/trustlayerStore.js';
+import type { AiEngineClient } from '../services/aiEngineClient.js';
+import {
+  generateJsonReport,
+  generatePdfReport,
+} from '../services/reportGenerator.js';
+import type {
+  AnalysisFindingRecord,
+  AnalysisRunRecord,
+  TrustAssessmentRecord,
+  TrustLayerStore,
+} from '../services/trustlayerStore.js';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -22,7 +34,8 @@ function assertUuid(id: string | undefined, label: string): string {
 
 export function createInvestigationsRouter(
   store: TrustLayerStore,
-  defaultDisclosureVersion: string,
+  aiEngine: AiEngineClient,
+  config: ApiConfig,
 ): Router {
   const router = Router();
 
@@ -49,7 +62,7 @@ export function createInvestigationsRouter(
             parsed.externalInferenceConsent.allowThirdPartyProviders,
           allowDerivedArtifactRetention:
             parsed.externalInferenceConsent.allowDerivedArtifactRetention,
-          disclosureVersion: defaultDisclosureVersion,
+          disclosureVersion: config.disclosureVersion,
         },
       });
 
@@ -143,6 +156,198 @@ export function createInvestigationsRouter(
     }
   });
 
+  router.post('/:id/analyze', async (req, res, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const investigationId = assertUuid(req.params['id'], 'investigationId');
+      await assertInvestigationRole(
+        store.getInvestigationRole.bind(store),
+        investigationId,
+        auth.userId,
+        ['owner', 'editor'],
+      );
+
+      const investigation = await store.getInvestigationById(investigationId);
+      if (!investigation) {
+        throw new NotFoundError('Investigation not found');
+      }
+
+      const body = (req.body as { evidenceId?: string } | undefined) ?? {};
+      const evidenceItems = await store.listEvidenceForInvestigation(
+        investigationId,
+      );
+      const targets = evidenceItems.filter(
+        (item) =>
+          item.uploadStatus === 'uploaded' &&
+          (item.modality === 'image' || item.modality === 'document') &&
+          (!body.evidenceId || item.id === body.evidenceId),
+      );
+
+      if (targets.length === 0) {
+        throw new ValidationError(
+          'No uploaded image or document evidence items available to analyze',
+        );
+      }
+
+      const runs: AnalysisRunRecord[] = [];
+      const persistedFindings: AnalysisFindingRecord[] = [];
+      let latestAssessment: TrustAssessmentRecord | null = null;
+
+      for (const item of targets) {
+        const content = await store.downloadStorageObject(
+          item.storageBucket,
+          item.storageKey,
+        );
+        const analysis = await aiEngine.analyzeEvidence({
+          investigationId,
+          evidenceId: item.id,
+          modality: item.modality,
+          mimeType: item.mimeType,
+          displayName: item.displayName,
+          content,
+          allowExternalInference: investigation.allowExternalInference,
+        });
+
+        const run = await store.createAnalysisRun({
+          investigationId,
+          evidenceItemId: item.id,
+          pipelineName: analysis.pipelineName,
+          usedExternalInference: analysis.usedExternalInference,
+        });
+
+        const saved = await store.saveAnalysisFindings({
+          investigationId,
+          runId: run.id,
+          evidenceItemId: item.id,
+          findings: analysis.findings,
+        });
+
+        const completedRun = await store.completeAnalysisRun(run.id);
+        runs.push(completedRun);
+        persistedFindings.push(...saved);
+
+        latestAssessment = await store.saveTrustAssessment({
+          investigationId,
+          trustVerdict: analysis.assessment.trustVerdict,
+          coordinatedSyntheticStatus:
+            analysis.assessment.coordinatedSyntheticStatus,
+          rationale: analysis.assessment.rationale,
+          limitations: analysis.assessment.limitations,
+          createdBy: auth.userId,
+        });
+      }
+
+      res.status(200).json({
+        investigationId,
+        runs,
+        findings: persistedFindings,
+        assessment: latestAssessment,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/:id/findings', async (req, res, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const investigationId = assertUuid(req.params['id'], 'investigationId');
+      await assertInvestigationRole(
+        store.getInvestigationRole.bind(store),
+        investigationId,
+        auth.userId,
+        ['owner', 'editor', 'reviewer', 'viewer'],
+      );
+
+      const [evidenceItems, findings, assessment] = await Promise.all([
+        store.listEvidenceForInvestigation(investigationId),
+        store.listAnalysisFindings(investigationId),
+        store.getLatestTrustAssessment(investigationId),
+      ]);
+
+      res.status(200).json({
+        investigationId,
+        evidenceItems,
+        findings,
+        assessment,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/:id/reports', async (req, res, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const investigationId = assertUuid(req.params['id'], 'investigationId');
+      await assertInvestigationRole(
+        store.getInvestigationRole.bind(store),
+        investigationId,
+        auth.userId,
+        ['owner', 'editor', 'reviewer', 'viewer'],
+      );
+
+      const body = (req.body as { format?: string } | undefined) ?? {};
+      const format = body.format === 'pdf' ? 'pdf' : 'json';
+      if (body.format && body.format !== 'json' && body.format !== 'pdf') {
+        throw new ValidationError("Report format must be 'json' or 'pdf'");
+      }
+
+      const investigation = await store.getInvestigationById(investigationId);
+      if (!investigation) {
+        throw new NotFoundError('Investigation not found');
+      }
+
+      const [evidenceItems, findings, assessment] = await Promise.all([
+        store.listEvidenceForInvestigation(investigationId),
+        store.listAnalysisFindings(investigationId),
+        store.getLatestTrustAssessment(investigationId),
+      ]);
+
+      const bundle = {
+        investigation,
+        evidenceItems,
+        findings,
+        assessment,
+        generatedAt: new Date().toISOString(),
+      };
+
+      const content =
+        format === 'pdf'
+          ? await generatePdfReport(bundle)
+          : generateJsonReport(bundle);
+
+      const reportId = randomUUID();
+      const storageKey = `investigations/${investigationId}/reports/${reportId}.${format}`;
+      const contentType =
+        format === 'pdf' ? 'application/pdf' : 'application/json';
+
+      await store.uploadStorageObject(
+        config.storageBucketEvidence,
+        storageKey,
+        content,
+        contentType,
+      );
+
+      const report = await store.createReportRecord({
+        id: reportId,
+        investigationId,
+        ...(assessment ? { assessmentId: assessment.id } : {}),
+        format,
+        storageBucket: config.storageBucketEvidence,
+        storageKey,
+        generatedBy: auth.userId,
+      });
+
+      res.status(201).json({
+        report,
+        downloadPath: `/api/v1/reports/${report.id}/download`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.delete('/:id', async (req, res, next) => {
     try {
       const auth = getAuthContext(req);
@@ -173,7 +378,6 @@ export function createInvestigationsRouter(
       await store.removeStorageObjects(storageObjects);
       await store.deleteInvestigationRecord(investigationId);
 
-      // Minimal non-sensitive audit entry (no PII or evidence payloads)
       await store.writeAuditLog({
         organizationId: existing.organizationId,
         actorId: auth.userId,

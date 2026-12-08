@@ -1,7 +1,10 @@
 import type {
   ContractVersion,
+  CoordinatedSyntheticStatus,
+  EpistemicLevel,
   InvestigationStatus,
   Modality,
+  TrustVerdict,
 } from '@trustlayer/shared-types';
 import type { InvestigationRole } from '../middleware/auth.js';
 
@@ -35,6 +38,53 @@ export interface EvidenceItemRecord {
   uploadStatus: 'awaiting_upload' | 'uploaded' | 'verified' | 'failed';
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AnalysisRunRecord {
+  id: string;
+  investigationId: string;
+  evidenceItemId?: string;
+  pipelineName: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  usedExternalInference: boolean;
+  createdAt: string;
+  completedAt?: string;
+}
+
+export interface AnalysisFindingRecord {
+  id: string;
+  investigationId: string;
+  runId: string;
+  evidenceItemId?: string;
+  epistemicLevel: EpistemicLevel;
+  findingCode: string;
+  summary: string;
+  confidence: number | null;
+  limitations: string[];
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface TrustAssessmentRecord {
+  id: string;
+  investigationId: string;
+  trustVerdict: TrustVerdict;
+  coordinatedSyntheticStatus: CoordinatedSyntheticStatus;
+  rationale: string;
+  limitations: string[];
+  contractVersion: ContractVersion;
+  createdAt: string;
+}
+
+export interface ReportRecord {
+  id: string;
+  investigationId: string;
+  assessmentId?: string;
+  format: 'json' | 'pdf' | 'markdown';
+  storageBucket: string;
+  storageKey: string;
+  generatedBy: string;
+  createdAt: string;
 }
 
 export interface ConsentUpdateParams {
@@ -135,7 +185,18 @@ export interface TrustLayerStore {
 
   getEvidenceItemById(evidenceId: string): Promise<EvidenceItemRecord | null>;
 
+  listEvidenceForInvestigation(
+    investigationId: string,
+  ): Promise<EvidenceItemRecord[]>;
+
   downloadStorageObject(bucket: string, storageKey: string): Promise<Buffer>;
+
+  uploadStorageObject(
+    bucket: string,
+    storageKey: string,
+    content: Buffer,
+    contentType: string,
+  ): Promise<void>;
 
   markEvidenceUploaded(params: {
     evidenceId: string;
@@ -148,4 +209,56 @@ export interface TrustLayerStore {
     jobType: string;
     payload: Record<string, unknown>;
   }): Promise<OutboxJobRecord>;
+
+  createAnalysisRun(params: {
+    investigationId: string;
+    evidenceItemId?: string;
+    pipelineName: string;
+    usedExternalInference: boolean;
+  }): Promise<AnalysisRunRecord>;
+
+  completeAnalysisRun(runId: string): Promise<AnalysisRunRecord>;
+
+  saveAnalysisFindings(params: {
+    investigationId: string;
+    runId: string;
+    evidenceItemId?: string;
+    findings: Array<{
+      epistemicLevel: EpistemicLevel;
+      findingCode: string;
+      summary: string;
+      confidence: number | null;
+      limitations: string[];
+      payload: Record<string, unknown>;
+    }>;
+  }): Promise<AnalysisFindingRecord[]>;
+
+  listAnalysisFindings(
+    investigationId: string,
+  ): Promise<AnalysisFindingRecord[]>;
+
+  saveTrustAssessment(params: {
+    investigationId: string;
+    trustVerdict: TrustVerdict;
+    coordinatedSyntheticStatus: CoordinatedSyntheticStatus;
+    rationale: string;
+    limitations: string[];
+    createdBy: string;
+  }): Promise<TrustAssessmentRecord>;
+
+  getLatestTrustAssessment(
+    investigationId: string,
+  ): Promise<TrustAssessmentRecord | null>;
+
+  createReportRecord(params: {
+    id: string;
+    investigationId: string;
+    assessmentId?: string;
+    format: 'json' | 'pdf';
+    storageBucket: string;
+    storageKey: string;
+    generatedBy: string;
+  }): Promise<ReportRecord>;
+
+  getReportById(reportId: string): Promise<ReportRecord | null>;
 }
