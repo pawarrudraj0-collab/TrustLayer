@@ -45,6 +45,10 @@ test('Web workspace renders Bento Grid light-mode UI, audit trail, and escapes X
         summary: 'PNG inspected',
         confidence: 1,
         limitations: ['Header only'],
+        payload: {
+          transcriptText: 'Verified local transcript snippet',
+          language: 'en',
+        },
         createdAt: '2026-12-08T00:00:00.000Z',
       },
     ],
@@ -65,6 +69,8 @@ test('Web workspace renders Bento Grid light-mode UI, audit trail, and escapes X
   assert.ok(html.includes('tl-bento'));
   assert.ok(html.includes('Audit Trail (1)'));
   assert.ok(html.includes('investigation.updated'));
+  assert.ok(html.includes('Transcript (en):'));
+  assert.ok(html.includes('Verified local transcript snippet'));
   assert.ok(!html.includes('<script>alert("xss")</script>'));
   assert.ok(html.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
 });

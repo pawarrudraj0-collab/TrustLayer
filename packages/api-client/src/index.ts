@@ -67,6 +67,7 @@ export interface ApiFinding {
   summary: string;
   confidence: number | null;
   limitations: string[];
+  payload?: Record<string, unknown>;
   createdAt: string;
 }
 

@@ -13,6 +13,7 @@ MAX_REQUEST_BYTES = 50 * 1024 * 1024  # 50 MiB
 
 from app.assessment.synthesizer import synthesize_assessment
 from app.audio.analyzer import analyze_audio
+from app.audio.transcription import transcribe_media_locally
 from app.common.config import AiEngineConfig, load_config
 from app.common.models import (
     AnalysisResponse,
@@ -54,11 +55,18 @@ def run_analysis(payload: dict[str, Any], config: AiEngineConfig) -> AnalysisRes
         findings = analyze_audio(
             data, mime_type, display_name, allow_external_inference=permitted_external
         )
+        suffix = ".wav" if "wav" in mime_type else ".mp3"
+        asr = transcribe_media_locally(data, suffix, evidence_id)
+        findings.extend(asr.findings)
+        entities.extend(asr.entities)
         pipeline_name = "audio-deterministic-v1"
     elif modality == "video":
         findings = analyze_video(
             data, mime_type, display_name, allow_external_inference=permitted_external
         )
+        asr = transcribe_media_locally(data, ".mp4", evidence_id)
+        findings.extend(asr.findings)
+        entities.extend(asr.entities)
         pipeline_name = "video-deterministic-v1"
     elif modality == "document":
         findings = analyze_document(

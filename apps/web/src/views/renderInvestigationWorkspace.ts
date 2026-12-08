@@ -117,6 +117,14 @@ export function renderInvestigationWorkspaceHtml(
         .map((f) => {
           const pct =
             f.confidence !== null ? Math.round(f.confidence * 100) : null;
+          const transcriptText =
+            typeof f.payload?.['transcriptText'] === 'string'
+              ? f.payload['transcriptText']
+              : null;
+          const transcriptLang =
+            typeof f.payload?.['language'] === 'string'
+              ? f.payload['language']
+              : 'unknown';
           return `
             <article class="tl-card" style="padding:16px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -124,6 +132,13 @@ export function renderInvestigationWorkspaceHtml(
                 <code style="font-size:12px;color:var(--tl-muted);">${escapeHtml(f.findingCode)}</code>
               </div>
               <p style="margin:0 0 8px;font-size:14px;">${escapeHtml(f.summary)}</p>
+              ${
+                transcriptText
+                  ? `<div style="font-size:13px;background:var(--tl-surface-muted);padding:10px 12px;border-radius:8px;margin-bottom:8px;border:1px solid var(--tl-border);">
+                      <strong>Transcript (${escapeHtml(transcriptLang)}):</strong> &ldquo;${escapeHtml(transcriptText)}&rdquo;
+                    </div>`
+                  : ''
+              }
               ${
                 pct !== null
                   ? `<div style="font-size:12px;color:var(--tl-muted);margin-bottom:8px;">

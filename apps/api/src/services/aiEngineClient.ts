@@ -113,39 +113,65 @@ function runLocalDeterministicAnalysis(
       },
     });
   } else if (input.modality === 'audio') {
-    findings.push({
-      epistemicLevel: 'OBSERVED_FACT',
-      findingCode: 'AUDIO_CONTAINER_OBSERVED',
-      summary: `Inspected ${input.mimeType} audio '${input.displayName}' (${input.content.byteLength} bytes, SHA-256 ${sha256.slice(0, 12)}...).`,
-      confidence: 1.0,
-      limitations: [
-        'Audio container inspection verifies header structure only; it does not detect neural voice cloning.',
-      ],
-      payload: {
-        mimeType: input.mimeType,
-        byteSize: input.content.byteLength,
-        sha256,
-        ...(fallbackReason ? { fallbackReason } : {}),
+    findings.push(
+      {
+        epistemicLevel: 'OBSERVED_FACT',
+        findingCode: 'AUDIO_CONTAINER_OBSERVED',
+        summary: `Inspected ${input.mimeType} audio '${input.displayName}' (${input.content.byteLength} bytes, SHA-256 ${sha256.slice(0, 12)}...).`,
+        confidence: 1.0,
+        limitations: [
+          'Audio container inspection verifies header structure only; it does not detect neural voice cloning.',
+        ],
+        payload: {
+          mimeType: input.mimeType,
+          byteSize: input.content.byteLength,
+          sha256,
+          ...(fallbackReason ? { fallbackReason } : {}),
+        },
       },
-    });
+      {
+        epistemicLevel: 'DETECTOR_SIGNAL',
+        findingCode: 'ASR_UNAVAILABLE_LOCAL_ONLY',
+        summary:
+          'Local Whisper speech-to-text requires the Python AI engine with faster-whisper; no transcript was generated in fallback mode.',
+        confidence: null,
+        limitations: [
+          'Connect AI_ENGINE_BASE_URL with faster-whisper installed to extract local speech-to-text transcripts.',
+        ],
+        payload: { asrAvailable: false },
+      },
+    );
   } else if (input.modality === 'video') {
     const hasMoov = input.content.includes(Buffer.from('moov'));
-    findings.push({
-      epistemicLevel: 'OBSERVED_FACT',
-      findingCode: 'VIDEO_CONTAINER_OBSERVED',
-      summary: `Inspected ${input.mimeType} video '${input.displayName}' (${input.content.byteLength} bytes, moov=${hasMoov}).`,
-      confidence: 1.0,
-      limitations: [
-        'Video container inspection verifies atom/EBML structure only; it does not analyze frame-level synthesis.',
-      ],
-      payload: {
-        mimeType: input.mimeType,
-        byteSize: input.content.byteLength,
-        sha256,
-        hasMoovAtom: hasMoov,
-        ...(fallbackReason ? { fallbackReason } : {}),
+    findings.push(
+      {
+        epistemicLevel: 'OBSERVED_FACT',
+        findingCode: 'VIDEO_CONTAINER_OBSERVED',
+        summary: `Inspected ${input.mimeType} video '${input.displayName}' (${input.content.byteLength} bytes, moov=${hasMoov}).`,
+        confidence: 1.0,
+        limitations: [
+          'Video container inspection verifies atom/EBML structure only; it does not analyze frame-level synthesis.',
+        ],
+        payload: {
+          mimeType: input.mimeType,
+          byteSize: input.content.byteLength,
+          sha256,
+          hasMoovAtom: hasMoov,
+          ...(fallbackReason ? { fallbackReason } : {}),
+        },
       },
-    });
+      {
+        epistemicLevel: 'DETECTOR_SIGNAL',
+        findingCode: 'ASR_UNAVAILABLE_LOCAL_ONLY',
+        summary:
+          'Local Whisper speech-to-text requires the Python AI engine with faster-whisper; no transcript was generated in fallback mode.',
+        confidence: null,
+        limitations: [
+          'Connect AI_ENGINE_BASE_URL with faster-whisper and ffmpeg installed to extract local speech-to-text transcripts.',
+        ],
+        payload: { asrAvailable: false },
+      },
+    );
   } else if (input.modality === 'text') {
     const text = input.content.toString('utf8');
     const domains = new Set<string>();
