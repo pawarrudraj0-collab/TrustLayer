@@ -65,6 +65,38 @@ export interface AnalysisFindingRecord {
   createdAt: string;
 }
 
+export interface ExtractedEntityRecord {
+  id: string;
+  investigationId: string;
+  evidenceItemId?: string;
+  runId?: string;
+  entityType: string;
+  entityValue: string;
+  confidence: number | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface GraphNodeRecord {
+  id: string;
+  investigationId: string;
+  nodeType: 'evidence' | 'entity';
+  label?: string;
+  createdAt: string;
+}
+
+export interface EvidenceRelationshipRecord {
+  id: string;
+  investigationId: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  relationshipType: string;
+  epistemicLevel: EpistemicLevel;
+  weight: number | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface TrustAssessmentRecord {
   id: string;
   investigationId: string;
@@ -101,6 +133,8 @@ export interface OutboxJobRecord {
   jobType: string;
   payload: Record<string, unknown>;
   status: 'pending' | 'claimed' | 'completed' | 'failed' | 'dead_letter';
+  attempts: number;
+  availableAt: string;
 }
 
 export interface TrustLayerStore {
@@ -159,6 +193,8 @@ export interface TrustLayerStore {
     consent: ConsentUpdateParams,
   ): Promise<void>;
 
+  getAccountConsent(userId: string): Promise<ConsentUpdateParams>;
+
   updateInvestigationConsent(
     investigationId: string,
     actorId: string,
@@ -210,6 +246,17 @@ export interface TrustLayerStore {
     payload: Record<string, unknown>;
   }): Promise<OutboxJobRecord>;
 
+  claimPendingOutboxJobs(limit: number): Promise<OutboxJobRecord[]>;
+
+  completeOutboxJob(jobId: string): Promise<void>;
+
+  retryOrDeadLetterOutboxJob(params: {
+    jobId: string;
+    attempts: number;
+    maxAttempts: number;
+    availableAt: string;
+  }): Promise<'failed' | 'dead_letter'>;
+
   createAnalysisRun(params: {
     investigationId: string;
     evidenceItemId?: string;
@@ -236,6 +283,40 @@ export interface TrustLayerStore {
   listAnalysisFindings(
     investigationId: string,
   ): Promise<AnalysisFindingRecord[]>;
+
+  saveExtractedEntities(params: {
+    investigationId: string;
+    runId?: string;
+    entities: Array<{
+      evidenceId: string;
+      entityType: string;
+      entityValue: string;
+      confidence: number | null;
+      metadata: Record<string, unknown>;
+    }>;
+  }): Promise<ExtractedEntityRecord[]>;
+
+  listExtractedEntities(
+    investigationId: string,
+  ): Promise<ExtractedEntityRecord[]>;
+
+  listGraphNodes(investigationId: string): Promise<GraphNodeRecord[]>;
+
+  saveEvidenceRelationships(params: {
+    investigationId: string;
+    relationships: Array<{
+      sourceNodeId: string;
+      targetNodeId: string;
+      relationshipType: string;
+      epistemicLevel: EpistemicLevel;
+      weight: number | null;
+      metadata: Record<string, unknown>;
+    }>;
+  }): Promise<EvidenceRelationshipRecord[]>;
+
+  listEvidenceRelationships(
+    investigationId: string,
+  ): Promise<EvidenceRelationshipRecord[]>;
 
   saveTrustAssessment(params: {
     investigationId: string;

@@ -14,6 +14,9 @@ import type {
   AnalysisRunRecord,
   ConsentUpdateParams,
   EvidenceItemRecord,
+  EvidenceRelationshipRecord,
+  ExtractedEntityRecord,
+  GraphNodeRecord,
   InvestigationRecord,
   OutboxJobRecord,
   ReportRecord,
@@ -142,6 +145,14 @@ function createInMemoryHarness() {
     async updateAccountConsent(userId, _consent: ConsentUpdateParams) {
       auditLogs.push({ action: 'account.consent_updated', targetId: userId });
     },
+    async getAccountConsent() {
+      return {
+        allowExternalInference: false,
+        allowThirdPartyProviders: false,
+        allowDerivedArtifactRetention: false,
+        disclosureVersion: '1.0.0',
+      };
+    },
     async updateInvestigationConsent(investigationId, _actorId, consent) {
       const inv = investigations.get(investigationId);
       if (!inv) throw new Error('Not found');
@@ -213,9 +224,18 @@ function createInMemoryHarness() {
         jobType: params.jobType,
         payload: params.payload,
         status: 'pending',
+        attempts: 0,
+        availableAt: new Date().toISOString(),
       };
       outboxJobs.push(job);
       return job;
+    },
+    async claimPendingOutboxJobs() {
+      return [];
+    },
+    async completeOutboxJob() {},
+    async retryOrDeadLetterOutboxJob() {
+      return 'failed';
     },
     async createAnalysisRun(params) {
       const run: AnalysisRunRecord = {
@@ -260,6 +280,21 @@ function createInMemoryHarness() {
     },
     async listAnalysisFindings(investigationId) {
       return findings.filter((f) => f.investigationId === investigationId);
+    },
+    async saveExtractedEntities(): Promise<ExtractedEntityRecord[]> {
+      return [];
+    },
+    async listExtractedEntities(): Promise<ExtractedEntityRecord[]> {
+      return [];
+    },
+    async listGraphNodes(): Promise<GraphNodeRecord[]> {
+      return [];
+    },
+    async saveEvidenceRelationships(): Promise<EvidenceRelationshipRecord[]> {
+      return [];
+    },
+    async listEvidenceRelationships(): Promise<EvidenceRelationshipRecord[]> {
+      return [];
     },
     async saveTrustAssessment(params) {
       const rec: TrustAssessmentRecord = {

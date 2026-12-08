@@ -15,6 +15,9 @@ import type {
   AnalysisRunRecord,
   ConsentUpdateParams,
   EvidenceItemRecord,
+  EvidenceRelationshipRecord,
+  ExtractedEntityRecord,
+  GraphNodeRecord,
   InvestigationRecord,
   OutboxJobRecord,
   ReportRecord,
@@ -351,6 +354,31 @@ export function createSupabaseTrustLayerStore(
       });
     },
 
+    async getAccountConsent(userId: string): Promise<ConsentUpdateParams> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('audit_logs')
+        .select('metadata')
+        .eq('actor_id', userId)
+        .eq('action', 'account.consent_updated')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      const meta = (data?.metadata as Record<string, unknown> | undefined) ?? {};
+      return {
+        allowExternalInference: meta['allowExternalInference'] === true,
+        allowThirdPartyProviders: meta['allowThirdPartyProviders'] === true,
+        allowDerivedArtifactRetention:
+          meta['allowDerivedArtifactRetention'] === true,
+        disclosureVersion:
+          typeof meta['disclosureVersion'] === 'string'
+            ? meta['disclosureVersion']
+            : '1.0.0',
+      };
+    },
+
     async updateInvestigationConsent(
       investigationId: string,
       actorId: string,
@@ -536,6 +564,8 @@ export function createSupabaseTrustLayerStore(
         job_type: string;
         payload: Record<string, unknown>;
         status: OutboxJobRecord['status'];
+        attempts: number;
+        available_at: string;
       };
       return {
         id: row.id,
@@ -543,7 +573,78 @@ export function createSupabaseTrustLayerStore(
         jobType: row.job_type,
         payload: row.payload,
         status: row.status,
+        attempts: row.attempts,
+        availableAt: row.available_at,
       };
+    },
+
+    async claimPendingOutboxJobs(limit: number): Promise<OutboxJobRecord[]> {
+      const client = factory.createServiceRoleClient();
+      const now = new Date().toISOString();
+      const { data: candidates, error } = await client
+        .from('outbox_jobs')
+        .select('*')
+        .in('status', ['pending', 'failed'])
+        .lte('available_at', now)
+        .order('created_at', { ascending: true })
+        .limit(limit);
+
+      if (error) throw new Error(error.message);
+      const claimed: OutboxJobRecord[] = [];
+      for (const row of (candidates ?? []) as Array<{
+        id: string;
+        investigation_id: string;
+        job_type: string;
+        payload: Record<string, unknown>;
+        status: OutboxJobRecord['status'];
+        attempts: number;
+        available_at: string;
+      }>) {
+        const { data: updated } = await client
+          .from('outbox_jobs')
+          .update({ status: 'claimed', locked_at: new Date().toISOString() })
+          .eq('id', row.id)
+          .in('status', ['pending', 'failed'])
+          .select('*')
+          .maybeSingle();
+        if (updated) {
+          claimed.push({
+            id: row.id,
+            investigationId: row.investigation_id,
+            jobType: row.job_type,
+            payload: row.payload,
+            status: 'claimed',
+            attempts: row.attempts,
+            availableAt: row.available_at,
+          });
+        }
+      }
+      return claimed;
+    },
+
+    async completeOutboxJob(jobId: string): Promise<void> {
+      const client = factory.createServiceRoleClient();
+      const { error } = await client
+        .from('outbox_jobs')
+        .update({ status: 'completed' })
+        .eq('id', jobId);
+      if (error) throw new Error(error.message);
+    },
+
+    async retryOrDeadLetterOutboxJob(params): Promise<'failed' | 'dead_letter'> {
+      const client = factory.createServiceRoleClient();
+      const nextStatus =
+        params.attempts >= params.maxAttempts ? 'dead_letter' : 'failed';
+      const { error } = await client
+        .from('outbox_jobs')
+        .update({
+          status: nextStatus,
+          attempts: params.attempts,
+          available_at: params.availableAt,
+        })
+        .eq('id', params.jobId);
+      if (error) throw new Error(error.message);
+      return nextStatus;
     },
 
     async createAnalysisRun(params): Promise<AnalysisRunRecord> {
@@ -725,6 +826,206 @@ export function createSupabaseTrustLayerStore(
           ? (row.payload['limitations'] as string[])
           : [],
         payload: row.payload,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async saveExtractedEntities(params): Promise<ExtractedEntityRecord[]> {
+      if (params.entities.length === 0) return [];
+      const client = factory.createServiceRoleClient();
+      const rows = params.entities.map((e) => ({
+        investigation_id: params.investigationId,
+        evidence_item_id: e.evidenceId,
+        run_id: params.runId ?? null,
+        entity_type: e.entityType,
+        entity_value: e.entityValue,
+        confidence: e.confidence,
+        metadata: e.metadata,
+      }));
+
+      const { data, error } = await client
+        .from('extracted_entities')
+        .insert(rows)
+        .select('*');
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to save extracted entities');
+      }
+
+      return (
+        data as Array<{
+          id: string;
+          investigation_id: string;
+          evidence_item_id: string | null;
+          run_id: string | null;
+          entity_type: string;
+          entity_value: string;
+          confidence: number | null;
+          metadata: Record<string, unknown>;
+          created_at: string;
+        }>
+      ).map((row) => ({
+        id: row.id,
+        investigationId: row.investigation_id,
+        ...(row.evidence_item_id !== null
+          ? { evidenceItemId: row.evidence_item_id }
+          : {}),
+        ...(row.run_id !== null ? { runId: row.run_id } : {}),
+        entityType: row.entity_type,
+        entityValue: row.entity_value,
+        confidence: row.confidence,
+        metadata: row.metadata,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async listExtractedEntities(
+      investigationId: string,
+    ): Promise<ExtractedEntityRecord[]> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('extracted_entities')
+        .select('*')
+        .eq('investigation_id', investigationId)
+        .order('created_at', { ascending: true });
+
+      if (error) throw new Error(error.message);
+      return (
+        data as Array<{
+          id: string;
+          investigation_id: string;
+          evidence_item_id: string | null;
+          run_id: string | null;
+          entity_type: string;
+          entity_value: string;
+          confidence: number | null;
+          metadata: Record<string, unknown>;
+          created_at: string;
+        }>
+      ).map((row) => ({
+        id: row.id,
+        investigationId: row.investigation_id,
+        ...(row.evidence_item_id !== null
+          ? { evidenceItemId: row.evidence_item_id }
+          : {}),
+        ...(row.run_id !== null ? { runId: row.run_id } : {}),
+        entityType: row.entity_type,
+        entityValue: row.entity_value,
+        confidence: row.confidence,
+        metadata: row.metadata,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async listGraphNodes(investigationId: string): Promise<GraphNodeRecord[]> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('graph_nodes')
+        .select('*')
+        .eq('investigation_id', investigationId)
+        .order('created_at', { ascending: true });
+
+      if (error) throw new Error(error.message);
+      return (
+        data as Array<{
+          id: string;
+          investigation_id: string;
+          node_type: 'evidence' | 'entity';
+          label: string | null;
+          created_at: string;
+        }>
+      ).map((row) => ({
+        id: row.id,
+        investigationId: row.investigation_id,
+        nodeType: row.node_type,
+        ...(row.label !== null ? { label: row.label } : {}),
+        createdAt: row.created_at,
+      }));
+    },
+
+    async saveEvidenceRelationships(
+      params,
+    ): Promise<EvidenceRelationshipRecord[]> {
+      if (params.relationships.length === 0) return [];
+      const client = factory.createServiceRoleClient();
+      const rows = params.relationships.map((r) => ({
+        investigation_id: params.investigationId,
+        source_node_id: r.sourceNodeId,
+        target_node_id: r.targetNodeId,
+        relationship_type: r.relationshipType,
+        epistemic_level: r.epistemicLevel,
+        weight: r.weight,
+        metadata: r.metadata,
+      }));
+
+      const { data, error } = await client
+        .from('evidence_relationships')
+        .insert(rows)
+        .select('*');
+
+      if (error || !data) {
+        throw new Error(
+          error?.message ?? 'Failed to save evidence relationships',
+        );
+      }
+
+      return (
+        data as Array<{
+          id: string;
+          investigation_id: string;
+          source_node_id: string;
+          target_node_id: string;
+          relationship_type: string;
+          epistemic_level: EpistemicLevel;
+          weight: number | null;
+          metadata: Record<string, unknown>;
+          created_at: string;
+        }>
+      ).map((row) => ({
+        id: row.id,
+        investigationId: row.investigation_id,
+        sourceNodeId: row.source_node_id,
+        targetNodeId: row.target_node_id,
+        relationshipType: row.relationship_type,
+        epistemicLevel: row.epistemic_level,
+        weight: row.weight,
+        metadata: row.metadata,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async listEvidenceRelationships(
+      investigationId: string,
+    ): Promise<EvidenceRelationshipRecord[]> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('evidence_relationships')
+        .select('*')
+        .eq('investigation_id', investigationId)
+        .order('created_at', { ascending: true });
+
+      if (error) throw new Error(error.message);
+      return (
+        data as Array<{
+          id: string;
+          investigation_id: string;
+          source_node_id: string;
+          target_node_id: string;
+          relationship_type: string;
+          epistemic_level: EpistemicLevel;
+          weight: number | null;
+          metadata: Record<string, unknown>;
+          created_at: string;
+        }>
+      ).map((row) => ({
+        id: row.id,
+        investigationId: row.investigation_id,
+        sourceNodeId: row.source_node_id,
+        targetNodeId: row.target_node_id,
+        relationshipType: row.relationship_type,
+        epistemicLevel: row.epistemic_level,
+        weight: row.weight,
+        metadata: row.metadata,
         createdAt: row.created_at,
       }));
     },

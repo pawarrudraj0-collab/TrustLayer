@@ -9,10 +9,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from app.assessment.synthesizer import synthesize_assessment
+from app.audio.analyzer import analyze_audio
 from app.common.config import AiEngineConfig, load_config
-from app.common.models import AnalysisResponse, EpistemicFindingResult, Modality
+from app.common.models import (
+    AnalysisResponse,
+    CorrelationResponse,
+    EpistemicFindingResult,
+    ExtractedEntityResult,
+    Modality,
+)
+from app.correlation.correlator import correlate_evidence
 from app.document.analyzer import analyze_document
+from app.document.text_analyzer import analyze_text
 from app.image.analyzer import analyze_image
+from app.video.analyzer import analyze_video
 
 
 def run_analysis(payload: dict[str, Any], config: AiEngineConfig) -> AnalysisResponse:
@@ -31,24 +41,38 @@ def run_analysis(payload: dict[str, Any], config: AiEngineConfig) -> AnalysisRes
     )
 
     findings: list[EpistemicFindingResult]
+    entities: list[ExtractedEntityResult] = []
     if modality == "image":
         findings = analyze_image(
-            data,
-            mime_type,
-            display_name,
-            allow_external_inference=permitted_external,
+            data, mime_type, display_name, allow_external_inference=permitted_external
         )
         pipeline_name = "image-deterministic-v1"
+    elif modality == "audio":
+        findings = analyze_audio(
+            data, mime_type, display_name, allow_external_inference=permitted_external
+        )
+        pipeline_name = "audio-deterministic-v1"
+    elif modality == "video":
+        findings = analyze_video(
+            data, mime_type, display_name, allow_external_inference=permitted_external
+        )
+        pipeline_name = "video-deterministic-v1"
     elif modality == "document":
         findings = analyze_document(
+            data, mime_type, display_name, allow_external_inference=permitted_external
+        )
+        pipeline_name = "document-deterministic-v1"
+    elif modality == "text":
+        findings, entities = analyze_text(
             data,
             mime_type,
             display_name,
+            evidence_id,
             allow_external_inference=permitted_external,
         )
-        pipeline_name = "document-deterministic-v1"
+        pipeline_name = "text-deterministic-v1"
     else:
-        raise ValueError(f"Unsupported modality for Slice 2 AI engine: {modality}")
+        raise ValueError(f"Unsupported modality: {modality}")
 
     assessment = synthesize_assessment(
         findings,
@@ -63,6 +87,25 @@ def run_analysis(payload: dict[str, Any], config: AiEngineConfig) -> AnalysisRes
         pipeline_name=pipeline_name,
         used_external_inference=permitted_external,
         findings=findings,
+        entities=entities,
+        assessment=assessment,
+    )
+
+
+def run_correlation(payload: dict[str, Any]) -> CorrelationResponse:
+    """Run deterministic cross-evidence correlation for an investigation."""
+    investigation_id = str(payload["investigationId"])
+    evidence_items = list(payload.get("evidenceItems") or [])
+    entities = list(payload.get("entities") or [])
+
+    findings, relationships = correlate_evidence(evidence_items, entities)
+    assessment = synthesize_assessment(findings, used_external_inference=False)
+
+    return CorrelationResponse(
+        contract_version="1.0.0",
+        investigation_id=investigation_id,
+        findings=findings,
+        relationships=relationships,
         assessment=assessment,
     )
 
@@ -93,19 +136,25 @@ def create_handler(config: AiEngineConfig) -> type[BaseHTTPRequestHandler]:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
-            if self.path != "/analyze":
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
-                return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
                 payload = json.loads(raw.decode("utf-8"))
-                response = run_analysis(payload, config)
-                self._send_json(HTTPStatus.OK, response.to_dict())
+
+                if self.path == "/analyze":
+                    response = run_analysis(payload, config)
+                    self._send_json(HTTPStatus.OK, response.to_dict())
+                    return
+                if self.path == "/correlate":
+                    corr_response = run_correlation(payload)
+                    self._send_json(HTTPStatus.OK, corr_response.to_dict())
+                    return
+
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
             except (KeyError, ValueError, json.JSONDecodeError) as exc:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
-                    {"error": f"Invalid analysis request: {exc}"},
+                    {"error": f"Invalid request: {exc}"},
                 )
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002

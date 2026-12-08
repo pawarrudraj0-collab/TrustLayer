@@ -172,6 +172,11 @@ export function createInvestigationsRouter(
         throw new NotFoundError('Investigation not found');
       }
 
+      const accountConsent = await store.getAccountConsent(auth.userId);
+      const effectiveExternalConsent =
+        accountConsent.allowExternalInference &&
+        investigation.allowExternalInference;
+
       const body = (req.body as { evidenceId?: string } | undefined) ?? {};
       const evidenceItems = await store.listEvidenceForInvestigation(
         investigationId,
@@ -179,13 +184,12 @@ export function createInvestigationsRouter(
       const targets = evidenceItems.filter(
         (item) =>
           item.uploadStatus === 'uploaded' &&
-          (item.modality === 'image' || item.modality === 'document') &&
           (!body.evidenceId || item.id === body.evidenceId),
       );
 
       if (targets.length === 0) {
         throw new ValidationError(
-          'No uploaded image or document evidence items available to analyze',
+          'No uploaded evidence items available to analyze',
         );
       }
 
@@ -205,7 +209,7 @@ export function createInvestigationsRouter(
           mimeType: item.mimeType,
           displayName: item.displayName,
           content,
-          allowExternalInference: investigation.allowExternalInference,
+          allowExternalInference: effectiveExternalConsent,
         });
 
         const run = await store.createAnalysisRun({
@@ -215,16 +219,22 @@ export function createInvestigationsRouter(
           usedExternalInference: analysis.usedExternalInference,
         });
 
-        const saved = await store.saveAnalysisFindings({
+        const savedFindings = await store.saveAnalysisFindings({
           investigationId,
           runId: run.id,
           evidenceItemId: item.id,
           findings: analysis.findings,
         });
 
+        await store.saveExtractedEntities({
+          investigationId,
+          runId: run.id,
+          entities: analysis.entities,
+        });
+
         const completedRun = await store.completeAnalysisRun(run.id);
         runs.push(completedRun);
-        persistedFindings.push(...saved);
+        persistedFindings.push(...savedFindings);
 
         latestAssessment = await store.saveTrustAssessment({
           investigationId,
@@ -237,11 +247,120 @@ export function createInvestigationsRouter(
         });
       }
 
+      // Run cross-evidence correlation across all uploaded items and entities
+      const allEntities = await store.listExtractedEntities(investigationId);
+      const correlation = await aiEngine.correlateInvestigation({
+        investigationId,
+        evidenceItems: targets.map((e) => ({
+          id: e.id,
+          ...(e.sha256 !== undefined ? { sha256: e.sha256 } : {}),
+        })),
+        entities: allEntities.map((ent) => ({
+          id: ent.id,
+          ...(ent.evidenceItemId !== undefined
+            ? { evidenceId: ent.evidenceItemId }
+            : {}),
+          entityType: ent.entityType,
+          entityValue: ent.entityValue,
+        })),
+      });
+
+      if (correlation.relationships.length > 0) {
+        await store.saveEvidenceRelationships({
+          investigationId,
+          relationships: correlation.relationships,
+        });
+      }
+      if (correlation.findings.length > 0 && runs[0]) {
+        const corrSaved = await store.saveAnalysisFindings({
+          investigationId,
+          runId: runs[0].id,
+          findings: correlation.findings,
+        });
+        persistedFindings.push(...corrSaved);
+      }
+
       res.status(200).json({
         investigationId,
         runs,
         findings: persistedFindings,
         assessment: latestAssessment,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/:id/correlate', async (req, res, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const investigationId = assertUuid(req.params['id'], 'investigationId');
+      await assertInvestigationRole(
+        store.getInvestigationRole.bind(store),
+        investigationId,
+        auth.userId,
+        ['owner', 'editor'],
+      );
+
+      const [evidenceItems, entities] = await Promise.all([
+        store.listEvidenceForInvestigation(investigationId),
+        store.listExtractedEntities(investigationId),
+      ]);
+
+      const correlation = await aiEngine.correlateInvestigation({
+        investigationId,
+        evidenceItems: evidenceItems.map((e) => ({
+          id: e.id,
+          ...(e.sha256 !== undefined ? { sha256: e.sha256 } : {}),
+        })),
+        entities: entities.map((ent) => ({
+          id: ent.id,
+          ...(ent.evidenceItemId !== undefined
+            ? { evidenceId: ent.evidenceItemId }
+            : {}),
+          entityType: ent.entityType,
+          entityValue: ent.entityValue,
+        })),
+      });
+
+      const relationships = await store.saveEvidenceRelationships({
+        investigationId,
+        relationships: correlation.relationships,
+      });
+
+      res.status(200).json({
+        investigationId,
+        relationships,
+        findings: correlation.findings,
+        assessment: correlation.assessment,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/:id/graph', async (req, res, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const investigationId = assertUuid(req.params['id'], 'investigationId');
+      await assertInvestigationRole(
+        store.getInvestigationRole.bind(store),
+        investigationId,
+        auth.userId,
+        ['owner', 'editor', 'reviewer', 'viewer'],
+      );
+
+      const [nodes, entities, relationships] = await Promise.all([
+        store.listGraphNodes(investigationId),
+        store.listExtractedEntities(investigationId),
+        store.listEvidenceRelationships(investigationId),
+      ]);
+
+      res.status(200).json({
+        investigationId,
+        nodes,
+        entities,
+        relationships,
       });
     } catch (err) {
       next(err);

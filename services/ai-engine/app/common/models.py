@@ -43,6 +43,35 @@ class EpistemicFindingResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtractedEntityResult:
+    """Entity extracted from an evidence item."""
+
+    evidence_id: str
+    entity_type: str
+    entity_value: str
+    confidence: float | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceRelationshipResult:
+    """Directed relationship between two graph nodes."""
+
+    source_node_id: str
+    target_node_id: str
+    relationship_type: str
+    epistemic_level: EpistemicLevel = "DERIVED_RELATION"
+    weight: float | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
 class AssessmentResult:
     """Synthesized epistemic assessment with explicit limitations."""
 
@@ -66,6 +95,7 @@ class AnalysisResponse:
     pipeline_name: str
     used_external_inference: bool
     findings: list[EpistemicFindingResult]
+    entities: list[ExtractedEntityResult]
     assessment: AssessmentResult
 
     def to_dict(self) -> dict[str, Any]:
@@ -77,5 +107,26 @@ class AnalysisResponse:
             "pipelineName": self.pipeline_name,
             "usedExternalInference": self.used_external_inference,
             "findings": [f.to_dict() for f in self.findings],
+            "entities": [e.to_dict() for e in self.entities],
+            "assessment": self.assessment.to_dict(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CorrelationResponse:
+    """Top-level response from the AI engine /correlate endpoint."""
+
+    contract_version: str
+    investigation_id: str
+    findings: list[EpistemicFindingResult]
+    relationships: list[EvidenceRelationshipResult]
+    assessment: AssessmentResult
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "contractVersion": self.contract_version,
+            "investigationId": self.investigation_id,
+            "findings": [f.to_dict() for f in self.findings],
+            "relationships": [r.to_dict() for r in self.relationships],
             "assessment": self.assessment.to_dict(),
         }

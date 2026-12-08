@@ -20,6 +20,8 @@ export function mountTrustLayerApp(
     selectedInvestigation: null,
     evidenceItems: [],
     findings: [],
+    entities: [],
+    relationships: [],
     assessment: null,
   };
 
@@ -29,14 +31,20 @@ export function mountTrustLayerApp(
   }
 
   async function refreshSelected(investigationId: string) {
-    const [{ investigation }, { evidenceItems, findings, assessment }] =
-      await Promise.all([
-        client.getInvestigation(investigationId),
-        client.getFindings(investigationId),
-      ]);
+    const [
+      { investigation },
+      { evidenceItems, findings, assessment },
+      graph,
+    ] = await Promise.all([
+      client.getInvestigation(investigationId),
+      client.getFindings(investigationId),
+      client.getInvestigationGraph(investigationId),
+    ]);
     state.selectedInvestigation = investigation;
     state.evidenceItems = evidenceItems;
     state.findings = findings;
+    state.entities = graph.entities;
+    state.relationships = graph.relationships;
     state.assessment = assessment;
   }
 
@@ -135,6 +143,17 @@ export function mountTrustLayerApp(
       if (!state.selectedInvestigation) return;
       await client.triggerAnalysis(state.selectedInvestigation.id);
       state.statusMessage = 'Analysis completed';
+      await refreshSelected(state.selectedInvestigation.id);
+      render();
+    });
+
+    const correlateBtn = rootElement.querySelector<HTMLButtonElement>(
+      'button[data-action="trigger-correlation"]',
+    );
+    correlateBtn?.addEventListener('click', async () => {
+      if (!state.selectedInvestigation) return;
+      await client.correlateInvestigation(state.selectedInvestigation.id);
+      state.statusMessage = 'Correlation updated';
       await refreshSelected(state.selectedInvestigation.id);
       render();
     });

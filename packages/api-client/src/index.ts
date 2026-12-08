@@ -88,6 +88,35 @@ export interface ApiReportResponse {
   downloadPath: string;
 }
 
+export interface ApiGraphNode {
+  id: string;
+  investigationId: string;
+  nodeType: 'evidence' | 'entity';
+  label?: string;
+  createdAt: string;
+}
+
+export interface ApiExtractedEntity {
+  id: string;
+  investigationId: string;
+  evidenceItemId?: string;
+  entityType: string;
+  entityValue: string;
+  confidence: number | null;
+  createdAt: string;
+}
+
+export interface ApiEvidenceRelationship {
+  id: string;
+  investigationId: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  relationshipType: string;
+  epistemicLevel: EpistemicLevel;
+  weight: number | null;
+  createdAt: string;
+}
+
 export function createTrustLayerApiClient(config: ApiClientConfig) {
   const baseUrl = config.baseUrl.replace(/\/+$/, '');
 
@@ -189,6 +218,27 @@ export function createTrustLayerApiClient(config: ApiClientConfig) {
       assessment: ApiAssessment | null;
     }> {
       return request(`/api/v1/investigations/${investigationId}/findings`);
+    },
+
+    correlateInvestigation(investigationId: string): Promise<{
+      investigationId: string;
+      relationships: ApiEvidenceRelationship[];
+      findings: ApiFinding[];
+      assessment: ApiAssessment | null;
+    }> {
+      return request(`/api/v1/investigations/${investigationId}/correlate`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+    },
+
+    getInvestigationGraph(investigationId: string): Promise<{
+      investigationId: string;
+      nodes: ApiGraphNode[];
+      entities: ApiExtractedEntity[];
+      relationships: ApiEvidenceRelationship[];
+    }> {
+      return request(`/api/v1/investigations/${investigationId}/graph`);
     },
 
     generateReport(

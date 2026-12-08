@@ -1,4 +1,4 @@
-export const UI_PACKAGE_VERSION = '0.2.0' as const;
+export const UI_PACKAGE_VERSION = '0.3.0' as const;
 
 export const TRUSTLAYER_LIGHT_THEME = {
   background: '#f8fafc',
@@ -43,11 +43,16 @@ body {
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 20px;
 }
+@keyframes tlFadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .tl-card {
   background: var(--tl-surface);
   border: 1px solid var(--tl-border);
   border-radius: 12px;
   padding: 20px;
+  animation: tlFadeIn 180ms ease-out;
   transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
 }
 .tl-card:hover {

@@ -1,6 +1,8 @@
 import type {
   ApiAssessment,
   ApiEvidenceItem,
+  ApiEvidenceRelationship,
+  ApiExtractedEntity,
   ApiFinding,
   ApiInvestigation,
 } from '@trustlayer/api-client';
@@ -11,6 +13,8 @@ export interface WorkspaceViewState {
   selectedInvestigation: ApiInvestigation | null;
   evidenceItems: ApiEvidenceItem[];
   findings: ApiFinding[];
+  entities?: ApiExtractedEntity[];
+  relationships?: ApiEvidenceRelationship[];
   assessment: ApiAssessment | null;
   statusMessage?: string;
 }
@@ -133,7 +137,8 @@ export function renderInvestigationWorkspaceHtml(
               <h2 style="margin:6px 0 0;font-size:18px;">${escapeHtml(state.selectedInvestigation.title)}</h2>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="tl-btn tl-btn-primary" data-action="trigger-analysis">Run Image/Document Analysis</button>
+              <button class="tl-btn tl-btn-primary" data-action="trigger-analysis">Run Multi-Modal Analysis</button>
+              <button class="tl-btn" data-action="trigger-correlation">Correlate Evidence</button>
               <button class="tl-btn" data-action="export-report" data-format="json">Export JSON</button>
               <button class="tl-btn" data-action="export-report" data-format="pdf">Export PDF</button>
             </div>
@@ -142,7 +147,10 @@ export function renderInvestigationWorkspaceHtml(
           <form data-form="upload-evidence" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:12px;background:var(--tl-surface-muted);border-radius:8px;margin-bottom:16px;">
             <select class="tl-input" style="width:auto;" name="modality">
               <option value="image">Image</option>
+              <option value="audio">Audio</option>
+              <option value="video">Video</option>
               <option value="document">Document (PDF)</option>
+              <option value="text">Text</option>
             </select>
             <input class="tl-input" style="flex:1;min-width:220px;" type="file" name="file" required />
             <button class="tl-btn tl-btn-primary" type="submit">Upload Evidence</button>
@@ -150,6 +158,29 @@ export function renderInvestigationWorkspaceHtml(
 
           <h3 style="margin:0 0 10px;font-size:15px;">Evidence Items</h3>
           <div class="tl-grid" style="margin-bottom:20px;">${evidenceRows}</div>
+
+          <h3 style="margin:0 0 10px;font-size:15px;">Cross-Evidence Graph (${(state.entities ?? []).length} entities · ${(state.relationships ?? []).length} links)</h3>
+          <div class="tl-grid" style="margin-bottom:20px;">
+            ${
+              (state.relationships ?? []).length === 0
+                ? '<p style="color:var(--tl-muted);font-size:14px;">No cross-evidence relationships derived yet.</p>'
+                : (state.relationships ?? [])
+                    .map(
+                      (rel) => `
+                  <div class="tl-card" style="padding:14px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                      <span class="tl-badge">${escapeHtml(rel.relationshipType)}</span>
+                      <span class="tl-badge">${escapeHtml(rel.epistemicLevel)}</span>
+                    </div>
+                    <div style="font-size:12px;color:var(--tl-muted);margin-top:8px;">
+                      <code>${escapeHtml(rel.sourceNodeId.slice(0, 8))}</code> → <code>${escapeHtml(rel.targetNodeId.slice(0, 8))}</code>
+                    </div>
+                  </div>
+                `,
+                    )
+                    .join('')
+            }
+          </div>
 
           <h3 style="margin:0 0 10px;font-size:15px;">Epistemic Findings & Limitations</h3>
           ${assessmentBanner}
