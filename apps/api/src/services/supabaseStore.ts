@@ -1,0 +1,510 @@
+import type { ContractVersion, InvestigationStatus, Modality } from '@trustlayer/shared-types';
+import { NotFoundError } from '../lib/errors.js';
+import type { SupabaseClientFactory } from '../lib/supabase.js';
+import type { InvestigationRole } from '../middleware/auth.js';
+import type {
+  ConsentUpdateParams,
+  EvidenceItemRecord,
+  InvestigationRecord,
+  OutboxJobRecord,
+  TrustLayerStore,
+} from './trustlayerStore.js';
+
+interface DbInvestigationRow {
+  id: string;
+  organization_id: string;
+  case_code: string;
+  title: string;
+  description: string | null;
+  status: InvestigationStatus;
+  allow_external_inference: boolean;
+  allow_third_party_providers: boolean;
+  allow_derived_artifact_retention: boolean;
+  contract_version: ContractVersion;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface DbEvidenceRow {
+  id: string;
+  investigation_id: string;
+  uploaded_by: string;
+  modality: Modality;
+  display_name: string;
+  mime_type: string;
+  byte_size: number;
+  sha256: string | null;
+  storage_bucket: string;
+  storage_key: string;
+  upload_status: 'pending' | 'uploaded' | 'verified' | 'failed';
+  created_at: string;
+  updated_at: string;
+}
+
+function mapInvestigation(row: DbInvestigationRow): InvestigationRecord {
+  return {
+    id: row.id,
+    organizationId: row.organization_id,
+    caseCode: row.case_code,
+    title: row.title,
+    ...(row.description !== null ? { description: row.description } : {}),
+    status: row.status,
+    allowExternalInference: row.allow_external_inference,
+    allowThirdPartyProviders: row.allow_third_party_providers,
+    allowDerivedArtifactRetention: row.allow_derived_artifact_retention,
+    contractVersion: row.contract_version,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapEvidence(row: DbEvidenceRow): EvidenceItemRecord {
+  return {
+    id: row.id,
+    investigationId: row.investigation_id,
+    uploadedBy: row.uploaded_by,
+    modality: row.modality,
+    displayName: row.display_name,
+    mimeType: row.mime_type,
+    byteSize: row.byte_size,
+    ...(row.sha256 !== null ? { sha256: row.sha256 } : {}),
+    storageBucket: row.storage_bucket,
+    storageKey: row.storage_key,
+    uploadStatus:
+      row.upload_status === 'pending' ? 'awaiting_upload' : row.upload_status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function createSupabaseTrustLayerStore(
+  factory: SupabaseClientFactory,
+): TrustLayerStore {
+  return {
+    async getInvestigationRole(
+      investigationId: string,
+      userId: string,
+    ): Promise<InvestigationRole | null> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('investigation_members')
+        .select('role')
+        .eq('investigation_id', investigationId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      return (data?.role as InvestigationRole | undefined) ?? null;
+    },
+
+    async ensurePersonalOrganization(
+      userId: string,
+      email?: string,
+    ): Promise<string> {
+      const client = factory.createServiceRoleClient();
+      const { data: existing, error: lookupError } = await client
+        .from('organization_members')
+        .select('organization_id')
+        .eq('user_id', userId)
+        .limit(1)
+        .maybeSingle();
+
+      if (lookupError) throw new Error(lookupError.message);
+      if (existing?.organization_id) {
+        return existing.organization_id as string;
+      }
+
+      const resolvedEmail = email ?? `${userId}@users.trustlayer.local`;
+      const { error: syncError } = await client.rpc('fn_sync_profile_email', {
+        p_user_id: userId,
+        p_email: resolvedEmail,
+      });
+      if (syncError) throw new Error(syncError.message);
+
+      const slug = `personal-${userId.slice(0, 12).toLowerCase()}`;
+      const { data: org, error: orgError } = await client.rpc(
+        'fn_bootstrap_personal_org',
+        {
+          p_user_id: userId,
+          p_org_name: 'Personal Workspace',
+          p_org_slug: slug,
+        },
+      );
+      if (orgError || !org) {
+        throw new Error(
+          orgError?.message ?? 'Failed to bootstrap personal organization',
+        );
+      }
+      return (org as { id: string }).id;
+    },
+
+    async createInvestigationWithOwner(params): Promise<InvestigationRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client.rpc(
+        'fn_create_investigation_with_owner',
+        {
+          p_org_id: params.organizationId,
+          p_owner_id: params.ownerId,
+          p_title: params.title,
+          p_description: params.description ?? null,
+          p_case_code: null,
+          p_is_sample: false,
+        },
+      );
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to create investigation');
+      }
+
+      const created = data as DbInvestigationRow;
+      if (
+        params.consent.allowExternalInference ||
+        params.consent.allowThirdPartyProviders ||
+        params.consent.allowDerivedArtifactRetention
+      ) {
+        return this.updateInvestigationConsent(
+          created.id,
+          params.ownerId,
+          params.consent,
+        );
+      }
+
+      return mapInvestigation(created);
+    },
+
+    async listInvestigationsForUser(
+      userId: string,
+    ): Promise<InvestigationRecord[]> {
+      const client = factory.createServiceRoleClient();
+      const { data: memberships, error: memError } = await client
+        .from('investigation_members')
+        .select('investigation_id')
+        .eq('user_id', userId);
+
+      if (memError) throw new Error(memError.message);
+      const ids = (memberships ?? []).map(
+        (m) => (m as { investigation_id: string }).investigation_id,
+      );
+      if (ids.length === 0) return [];
+
+      const { data, error } = await client
+        .from('investigations')
+        .select('*')
+        .in('id', ids)
+        .order('created_at', { ascending: false });
+
+      if (error) throw new Error(error.message);
+      return (data as DbInvestigationRow[]).map(mapInvestigation);
+    },
+
+    async getInvestigationById(
+      investigationId: string,
+    ): Promise<InvestigationRecord | null> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('investigations')
+        .select('*')
+        .eq('id', investigationId)
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      return data ? mapInvestigation(data as DbInvestigationRow) : null;
+    },
+
+    async archiveInvestigation(
+      investigationId: string,
+    ): Promise<InvestigationRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('investigations')
+        .update({ status: 'archived' })
+        .eq('id', investigationId)
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to archive investigation');
+      }
+      return mapInvestigation(data as DbInvestigationRow);
+    },
+
+    async markInvestigationDeletionPending(
+      investigationId: string,
+    ): Promise<void> {
+      const client = factory.createServiceRoleClient();
+      const { error } = await client
+        .from('investigations')
+        .update({ status: 'deletion_pending' })
+        .eq('id', investigationId);
+      if (error) throw new Error(error.message);
+    },
+
+    async fenceInvestigationOutboxJobs(
+      investigationId: string,
+    ): Promise<number> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('outbox_jobs')
+        .update({ status: 'dead_letter' })
+        .eq('investigation_id', investigationId)
+        .in('status', ['pending', 'claimed'])
+        .select('id');
+
+      if (error) throw new Error(error.message);
+      return data?.length ?? 0;
+    },
+
+    async listInvestigationStorageObjects(
+      investigationId: string,
+    ): Promise<Array<{ bucket: string; key: string }>> {
+      const client = factory.createServiceRoleClient();
+      const [{ data: items, error: itemErr }, { data: derivs, error: derivErr }] =
+        await Promise.all([
+          client
+            .from('evidence_items')
+            .select('storage_bucket, storage_key')
+            .eq('investigation_id', investigationId),
+          client
+            .from('evidence_derivatives')
+            .select('storage_bucket, storage_key')
+            .eq('investigation_id', investigationId),
+        ]);
+
+      if (itemErr) throw new Error(itemErr.message);
+      if (derivErr) throw new Error(derivErr.message);
+
+      const all = [...(items ?? []), ...(derivs ?? [])] as Array<{
+        storage_bucket: string;
+        storage_key: string;
+      }>;
+      return all.map((r) => ({ bucket: r.storage_bucket, key: r.storage_key }));
+    },
+
+    async removeStorageObjects(
+      objects: Array<{ bucket: string; key: string }>,
+    ): Promise<void> {
+      if (objects.length === 0) return;
+      const client = factory.createServiceRoleClient();
+      const byBucket = new Map<string, string[]>();
+      for (const obj of objects) {
+        const list = byBucket.get(obj.bucket) ?? [];
+        list.push(obj.key);
+        byBucket.set(obj.bucket, list);
+      }
+      for (const [bucket, keys] of byBucket.entries()) {
+        const { error } = await client.storage.from(bucket).remove(keys);
+        if (error) throw new Error(error.message);
+      }
+    },
+
+    async deleteInvestigationRecord(investigationId: string): Promise<void> {
+      const client = factory.createServiceRoleClient();
+      const { error } = await client
+        .from('investigations')
+        .delete()
+        .eq('id', investigationId);
+      if (error) throw new Error(error.message);
+    },
+
+    async writeAuditLog(params): Promise<void> {
+      const client = factory.createServiceRoleClient();
+      const { error } = await client.from('audit_logs').insert({
+        organization_id: params.organizationId ?? null,
+        investigation_id: params.investigationId ?? null,
+        actor_id: params.actorId,
+        action: params.action,
+        target_table: params.targetTable ?? null,
+        target_id: params.targetId ?? null,
+        metadata: params.metadata ?? {},
+      });
+      if (error) throw new Error(error.message);
+    },
+
+    async updateAccountConsent(
+      userId: string,
+      consent: ConsentUpdateParams,
+    ): Promise<void> {
+      await this.writeAuditLog({
+        actorId: userId,
+        action: 'account.consent_updated',
+        targetTable: 'profiles',
+        targetId: userId,
+        metadata: {
+          allowExternalInference: consent.allowExternalInference,
+          allowThirdPartyProviders: consent.allowThirdPartyProviders,
+          allowDerivedArtifactRetention: consent.allowDerivedArtifactRetention,
+          disclosureVersion: consent.disclosureVersion,
+        },
+      });
+    },
+
+    async updateInvestigationConsent(
+      investigationId: string,
+      actorId: string,
+      consent: ConsentUpdateParams,
+    ): Promise<InvestigationRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data: updated, error: updateError } = await client
+        .from('investigations')
+        .update({
+          allow_external_inference: consent.allowExternalInference,
+          allow_third_party_providers: consent.allowThirdPartyProviders,
+          allow_derived_artifact_retention:
+            consent.allowDerivedArtifactRetention,
+        })
+        .eq('id', investigationId)
+        .select('*')
+        .single();
+
+      if (updateError || !updated) {
+        throw new Error(
+          updateError?.message ?? 'Failed to update investigation consent',
+        );
+      }
+
+      const reasonWithDisclosure = consent.reason
+        ? `[disclosure:${consent.disclosureVersion}] ${consent.reason}`
+        : `[disclosure:${consent.disclosureVersion}]`;
+
+      const { error: historyError } = await client
+        .from('consent_history')
+        .insert({
+          investigation_id: investigationId,
+          actor_id: actorId,
+          allow_external_inference: consent.allowExternalInference,
+          allow_third_party_providers: consent.allowThirdPartyProviders,
+          allow_derived_artifact_retention:
+            consent.allowDerivedArtifactRetention,
+          reason: reasonWithDisclosure,
+        });
+
+      if (historyError) throw new Error(historyError.message);
+      return mapInvestigation(updated as DbInvestigationRow);
+    },
+
+    async createAwaitingEvidenceUpload(params): Promise<EvidenceItemRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('evidence_items')
+        .insert({
+          id: params.id,
+          investigation_id: params.investigationId,
+          uploaded_by: params.uploadedBy,
+          modality: params.modality,
+          display_name: params.displayName,
+          mime_type: params.mimeType,
+          byte_size: params.byteSize,
+          storage_bucket: params.storageBucket,
+          storage_key: params.storageKey,
+          upload_status: 'pending',
+        })
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to create evidence record');
+      }
+      return mapEvidence(data as DbEvidenceRow);
+    },
+
+    async createSignedUploadUrl(params): Promise<{ signedUrl: string }> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client.storage
+        .from(params.bucket)
+        .createSignedUploadUrl(params.storageKey);
+
+      if (error || !data) {
+        throw new Error(
+          error?.message ?? 'Failed to create signed upload URL',
+        );
+      }
+      return { signedUrl: data.signedUrl };
+    },
+
+    async getEvidenceItemById(
+      evidenceId: string,
+    ): Promise<EvidenceItemRecord | null> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('evidence_items')
+        .select('*')
+        .eq('id', evidenceId)
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      return data ? mapEvidence(data as DbEvidenceRow) : null;
+    },
+
+    async downloadStorageObject(
+      bucket: string,
+      storageKey: string,
+    ): Promise<Buffer> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client.storage
+        .from(bucket)
+        .download(storageKey);
+
+      if (error || !data) {
+        throw new NotFoundError(
+          `Uploaded storage object not found at ${bucket}/${storageKey}`,
+        );
+      }
+      const arrayBuf = await data.arrayBuffer();
+      return Buffer.from(arrayBuf);
+    },
+
+    async markEvidenceUploaded(params): Promise<EvidenceItemRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('evidence_items')
+        .update({
+          upload_status: 'uploaded',
+          sha256: params.sha256,
+          byte_size: params.byteSize,
+        })
+        .eq('id', params.evidenceId)
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        throw new Error(
+          error?.message ?? 'Failed to mark evidence item as uploaded',
+        );
+      }
+      return mapEvidence(data as DbEvidenceRow);
+    },
+
+    async enqueueOutboxJob(params): Promise<OutboxJobRecord> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('outbox_jobs')
+        .insert({
+          investigation_id: params.investigationId,
+          job_type: params.jobType,
+          payload: params.payload,
+          status: 'pending',
+        })
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message ?? 'Failed to enqueue outbox job');
+      }
+      const row = data as {
+        id: string;
+        investigation_id: string;
+        job_type: string;
+        payload: Record<string, unknown>;
+        status: OutboxJobRecord['status'];
+      };
+      return {
+        id: row.id,
+        investigationId: row.investigation_id,
+        jobType: row.job_type,
+        payload: row.payload,
+        status: row.status,
+      };
+    },
+  };
+}

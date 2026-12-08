@@ -1,3 +1,37 @@
-import { CONTRACT_VERSION } from '@trustlayer/shared-types';
+import { createApp } from './app.js';
+import { loadApiConfig } from './config/env.js';
+import { RedisOutboxDispatcher } from './lib/redisOutbox.js';
+import { createSupabaseClientFactory } from './lib/supabase.js';
+import { createSupabaseTrustLayerStore } from './services/supabaseStore.js';
 
-export const API_CONTRACT_VERSION = CONTRACT_VERSION;
+const config = loadApiConfig();
+const supabaseFactory = createSupabaseClientFactory(config);
+const store = createSupabaseTrustLayerStore(supabaseFactory);
+const dispatcher = new RedisOutboxDispatcher(config.redisUrl);
+
+const app = createApp({
+  config,
+  supabaseFactory,
+  store,
+  dispatcher,
+});
+
+const server = app.listen(config.port, config.host, () => {
+  console.log(
+    `[trustlayer-api] listening on http://${config.host}:${config.port} (${config.nodeEnv})`,
+  );
+});
+
+async function shutdown(): Promise<void> {
+  await dispatcher.close();
+  server.close(() => {
+    process.exit(0);
+  });
+}
+
+process.on('SIGINT', () => {
+  void shutdown();
+});
+process.on('SIGTERM', () => {
+  void shutdown();
+});

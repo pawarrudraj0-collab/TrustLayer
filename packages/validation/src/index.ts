@@ -1,5 +1,7 @@
-import { z } from 'zod';
+import { z, ZodError } from 'zod';
 import { CONTRACT_VERSION, MODALITIES } from '@trustlayer/shared-types';
+
+export { ZodError };
 
 /**
  * External inference consent flags. All consent flags default to `false`
@@ -18,11 +20,13 @@ export const updateExternalInferenceConsentSchema = z.object({
     allowThirdPartyProviders: false,
     allowDerivedArtifactRetention: false,
   }),
+  disclosureVersion: z.string().trim().min(1).max(32).default('1.0.0'),
   reason: z.string().trim().min(1).max(500).optional(),
 });
 
 export const createInvestigationSchema = z.object({
   contractVersion: z.literal(CONTRACT_VERSION).default(CONTRACT_VERSION),
+  organizationId: z.string().uuid().optional(),
   title: z.string().trim().min(1).max(200),
   description: z.string().trim().max(2000).optional(),
   externalInferenceConsent: externalInferenceConsentFlagsSchema.default({
