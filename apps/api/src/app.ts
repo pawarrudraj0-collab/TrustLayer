@@ -12,6 +12,10 @@ import { createInternalRouter } from './routes/internal.js';
 import { createInvestigationsRouter } from './routes/investigations.js';
 import { createReportsRouter } from './routes/reports.js';
 import type { AiEngineClient } from './services/aiEngineClient.js';
+import {
+  createExternalInferenceClient,
+  type ExternalInferenceClient,
+} from './services/externalInferenceClient.js';
 import { OutboxWorker } from './services/outboxWorker.js';
 import type { TrustLayerStore } from './services/trustlayerStore.js';
 
@@ -22,6 +26,7 @@ export interface AppDependencies {
   dispatcher: OutboxDispatcher;
   aiEngine: AiEngineClient;
   outboxWorker?: OutboxWorker;
+  externalInference?: ExternalInferenceClient;
 }
 
 export function createApp(deps: AppDependencies): Express {
@@ -42,6 +47,9 @@ export function createApp(deps: AppDependencies): Express {
 
   const outboxWorker =
     deps.outboxWorker ?? new OutboxWorker(deps.store, deps.aiEngine);
+  const externalInference =
+    deps.externalInference ??
+    createExternalInferenceClient(deps.config, deps.store);
 
   const requireAuth = createAuthMiddleware(deps.supabaseFactory);
   const v1 = express.Router();
@@ -53,7 +61,12 @@ export function createApp(deps: AppDependencies): Express {
   v1.use(requireAuth);
   v1.use(
     '/investigations',
-    createInvestigationsRouter(deps.store, deps.aiEngine, deps.config),
+    createInvestigationsRouter(
+      deps.store,
+      deps.aiEngine,
+      deps.config,
+      externalInference,
+    ),
   );
   v1.use('/account', createAccountRouter(deps.store));
   v1.use(

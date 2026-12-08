@@ -34,6 +34,9 @@ export function mountTrustLayerApp(
     entities: [],
     relationships: [],
     auditEvents: [],
+    timeline: [],
+    findingFilterClass: 'ALL',
+    findingFilterModality: 'ALL',
     assessment: null,
     accountExternalConsent: false,
     filterQuery: '',
@@ -63,11 +66,13 @@ export function mountTrustLayerApp(
       { evidenceItems, findings, assessment },
       graph,
       audit,
+      timelineRes,
     ] = await Promise.all([
       client.getInvestigation(investigationId),
       client.getFindings(investigationId),
       client.getInvestigationGraph(investigationId),
       client.getAuditEvents(investigationId),
+      client.getTimeline(investigationId),
     ]);
     state.selectedInvestigation = investigation;
     state.evidenceItems = evidenceItems;
@@ -75,6 +80,7 @@ export function mountTrustLayerApp(
     state.entities = graph.entities;
     state.relationships = graph.relationships;
     state.auditEvents = audit.auditEvents;
+    state.timeline = timelineRes.events;
     state.assessment = assessment;
   }
 
@@ -372,6 +378,28 @@ export function mountTrustLayerApp(
           await client.correlateInvestigation(state.selectedInvestigation.id);
           state.statusMessage = 'Correlation updated';
           await refreshSelected(state.selectedInvestigation.id);
+          render();
+        });
+      });
+
+    rootElement
+      .querySelectorAll<HTMLButtonElement>(
+        'button[data-action="filter-finding-class"]',
+      )
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.findingFilterClass = btn.dataset['value'] ?? 'ALL';
+          render();
+        });
+      });
+
+    rootElement
+      .querySelectorAll<HTMLButtonElement>(
+        'button[data-action="filter-finding-modality"]',
+      )
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.findingFilterModality = btn.dataset['value'] ?? 'ALL';
           render();
         });
       });

@@ -14,10 +14,12 @@ import {
   getAuthContext,
 } from '../middleware/auth.js';
 import type { AiEngineClient } from '../services/aiEngineClient.js';
+import type { ExternalInferenceClient } from '../services/externalInferenceClient.js';
 import {
   generateJsonReport,
   generatePdfReport,
 } from '../services/reportGenerator.js';
+import { buildInvestigationTimeline } from '../services/timelineBuilder.js';
 import type {
   AnalysisFindingRecord,
   AnalysisRunRecord,
@@ -39,6 +41,7 @@ export function createInvestigationsRouter(
   store: TrustLayerStore,
   aiEngine: AiEngineClient,
   config: ApiConfig,
+  externalInference?: ExternalInferenceClient,
 ): Router {
   const router = Router();
 
@@ -302,7 +305,10 @@ export function createInvestigationsRouter(
         accountConsent.allowExternalInference &&
         investigation.allowExternalInference;
 
-      const body = (req.body as { evidenceId?: string } | undefined) ?? {};
+      const body =
+        (req.body as
+          | { evidenceId?: string; runExternalInference?: boolean }
+          | undefined) ?? {};
       const evidenceItems = await store.listEvidenceForInvestigation(
         investigationId,
       );
@@ -406,6 +412,40 @@ export function createInvestigationsRouter(
         persistedFindings.push(...corrSaved);
       }
 
+      if (body.runExternalInference && externalInference && runs[0]) {
+        const extResult = await externalInference.runTripleLockedInference({
+          investigationId,
+          actorId: auth.userId,
+          evidenceSummary: targets.map((item) => {
+            const itemFindings = persistedFindings.filter(
+              (f) => f.evidenceItemId === item.id,
+            );
+            const transcriptFinding = itemFindings.find(
+              (f) => typeof f.payload['transcriptText'] === 'string',
+            );
+            const transcript =
+              typeof transcriptFinding?.payload['transcriptText'] === 'string'
+                ? transcriptFinding.payload['transcriptText']
+                : undefined;
+            return {
+              evidenceId: item.id,
+              modality: item.modality,
+              mimeType: item.mimeType,
+              findingSummaries: itemFindings.map((f) => f.summary),
+              ...(transcript ? { transcriptExcerpt: transcript.slice(0, 1000) } : {}),
+            };
+          }),
+        });
+        if (extResult.executed && extResult.findings.length > 0) {
+          const extSaved = await store.saveAnalysisFindings({
+            investigationId,
+            runId: runs[0].id,
+            findings: extResult.findings,
+          });
+          persistedFindings.push(...extSaved);
+        }
+      }
+
       res.status(200).json({
         investigationId,
         runs,
@@ -493,6 +533,38 @@ export function createInvestigationsRouter(
     }
   });
 
+  router.get('/:id/timeline', async (req, res, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const investigationId = assertUuid(req.params['id'], 'investigationId');
+      await assertInvestigationRole(
+        store.getInvestigationRole.bind(store),
+        investigationId,
+        auth.userId,
+        ['owner', 'editor', 'reviewer', 'viewer'],
+      );
+
+      const [evidenceItems, findings, relationships, auditEvents] =
+        await Promise.all([
+          store.listEvidenceForInvestigation(investigationId),
+          store.listAnalysisFindings(investigationId),
+          store.listEvidenceRelationships(investigationId),
+          store.listAuditEvents(investigationId),
+        ]);
+
+      const events = buildInvestigationTimeline({
+        evidenceItems,
+        findings,
+        relationships,
+        auditEvents,
+      });
+
+      res.status(200).json({ investigationId, events });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/:id/findings', async (req, res, next) => {
     try {
       const auth = getAuthContext(req);
@@ -543,16 +615,28 @@ export function createInvestigationsRouter(
         throw new NotFoundError('Investigation not found');
       }
 
-      const [evidenceItems, findings, assessment] = await Promise.all([
-        store.listEvidenceForInvestigation(investigationId),
-        store.listAnalysisFindings(investigationId),
-        store.getLatestTrustAssessment(investigationId),
-      ]);
+      const [evidenceItems, findings, relationships, auditEvents, assessment] =
+        await Promise.all([
+          store.listEvidenceForInvestigation(investigationId),
+          store.listAnalysisFindings(investigationId),
+          store.listEvidenceRelationships(investigationId),
+          store.listAuditEvents(investigationId),
+          store.getLatestTrustAssessment(investigationId),
+        ]);
+
+      const timeline = buildInvestigationTimeline({
+        evidenceItems,
+        findings,
+        relationships,
+        auditEvents,
+      });
 
       const bundle = {
         investigation,
         evidenceItems,
         findings,
+        relationships,
+        timeline,
         assessment,
         generatedAt: new Date().toISOString(),
       };

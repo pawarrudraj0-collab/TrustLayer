@@ -6,6 +6,7 @@ import type {
   ApiExtractedEntity,
   ApiFinding,
   ApiInvestigation,
+  ApiTimelineEvent,
 } from '@trustlayer/api-client';
 import { escapeHtml, LIGHT_MODE_STYLESHEET } from '@trustlayer/ui';
 
@@ -17,6 +18,9 @@ export interface WorkspaceViewState {
   entities?: ApiExtractedEntity[];
   relationships?: ApiEvidenceRelationship[];
   auditEvents?: ApiAuditEvent[];
+  timeline?: ApiTimelineEvent[];
+  findingFilterClass?: string;
+  findingFilterModality?: string;
   assessment: ApiAssessment | null;
   accountExternalConsent?: boolean;
   filterQuery?: string;
@@ -107,11 +111,49 @@ export function renderInvestigationWorkspaceHtml(
           )
           .join('');
 
+  const evidenceById = new Map(state.evidenceItems.map((e) => [e.id, e]));
+  const activeClassFilter = state.findingFilterClass ?? 'ALL';
+  const activeModalityFilter = state.findingFilterModality ?? 'ALL';
+
+  const filteredFindings = state.findings.filter((f) => {
+    if (activeClassFilter !== 'ALL' && f.epistemicLevel !== activeClassFilter) {
+      return false;
+    }
+    if (activeModalityFilter !== 'ALL') {
+      const ev = f.evidenceItemId ? evidenceById.get(f.evidenceItemId) : undefined;
+      if (!ev || ev.modality !== activeModalityFilter) return false;
+    }
+    return true;
+  });
+
+  const findingFilterPills = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+      ${(['ALL', 'OBSERVED_FACT', 'DETECTOR_SIGNAL', 'DERIVED_RELATION', 'HYPOTHESIS'] as const)
+        .map(
+          (cls) => `
+        <button type="button" class="tl-btn ${activeClassFilter === cls ? 'tl-btn-primary' : ''}" style="padding:4px 10px;font-size:12px;" data-action="filter-finding-class" data-value="${cls}">
+          ${cls}
+        </button>
+      `,
+        )
+        .join('')}
+      ${(['ALL', 'image', 'audio', 'video', 'document', 'text'] as const)
+        .map(
+          (mod) => `
+        <button type="button" class="tl-btn ${activeModalityFilter === mod ? 'tl-btn-primary' : ''}" style="padding:4px 10px;font-size:12px;" data-action="filter-finding-modality" data-value="${mod}">
+          ${mod === 'ALL' ? 'All Modalities' : mod}
+        </button>
+      `,
+        )
+        .join('')}
+    </div>
+  `;
+
   const findingGroups = (
-    ['OBSERVED_FACT', 'DETECTOR_SIGNAL', 'DERIVED_RELATION'] as const
+    ['OBSERVED_FACT', 'DETECTOR_SIGNAL', 'DERIVED_RELATION', 'HYPOTHESIS'] as const
   )
     .map((level) => {
-      const items = state.findings.filter((f) => f.epistemicLevel === level);
+      const items = filteredFindings.filter((f) => f.epistemicLevel === level);
       if (items.length === 0) return '';
       const cards = items
         .map((f) => {
@@ -125,10 +167,18 @@ export function renderInvestigationWorkspaceHtml(
             typeof f.payload?.['language'] === 'string'
               ? f.payload['language']
               : 'unknown';
+          const extProvider =
+            f.payload?.['externalInferenceUsed'] === true &&
+            typeof f.payload?.['provider'] === 'string'
+              ? f.payload['provider']
+              : null;
           return `
             <article class="tl-card" style="padding:16px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-                <span class="tl-badge">${escapeHtml(f.epistemicLevel)}</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <span class="tl-badge">${escapeHtml(f.epistemicLevel)}</span>
+                  ${extProvider ? `<span class="tl-badge">${escapeHtml(extProvider)}</span>` : ''}
+                </div>
                 <code style="font-size:12px;color:var(--tl-muted);">${escapeHtml(f.findingCode)}</code>
               </div>
               <p style="margin:0 0 8px;font-size:14px;">${escapeHtml(f.summary)}</p>
@@ -178,6 +228,24 @@ export function renderInvestigationWorkspaceHtml(
       </div>
     `
     : '';
+
+  const timelineList =
+    (state.timeline ?? []).length === 0
+      ? '<p style="color:var(--tl-muted);font-size:13px;margin:0;">No chronological events yet.</p>'
+      : (state.timeline ?? [])
+          .map(
+            (ev) => `
+          <div style="padding:8px 0;border-bottom:1px solid var(--tl-border);font-size:12.5px;">
+            <div style="display:flex;justify-content:space-between;gap:6px;">
+              <span class="tl-badge">${escapeHtml(ev.category)}</span>
+              <span style="color:var(--tl-muted);font-size:11.5px;">${escapeHtml(ev.timestamp)}</span>
+            </div>
+            <div style="font-weight:600;margin-top:4px;">${escapeHtml(ev.title)}</div>
+            <div style="color:var(--tl-muted);">${escapeHtml(ev.detail)}</div>
+          </div>
+        `,
+          )
+          .join('');
 
   const auditTimeline =
     (state.auditEvents ?? []).length === 0
@@ -283,6 +351,7 @@ export function renderInvestigationWorkspaceHtml(
 
             <h3 style="margin:0 0 10px;font-size:15px;">Epistemic Findings &amp; Limitations</h3>
             ${assessmentBanner}
+            ${findingFilterPills}
             ${findingGroups || '<p style="color:var(--tl-muted);font-size:14px;">Run analysis to inspect grounded epistemic findings.</p>'}
           </section>
 
@@ -316,6 +385,11 @@ export function renderInvestigationWorkspaceHtml(
                         .join('')
                 }
               </div>
+            </section>
+
+            <section class="tl-card">
+              <h3 style="margin:0 0 10px;font-size:15px;">Investigation Timeline (${(state.timeline ?? []).length})</h3>
+              ${timelineList}
             </section>
 
             <section class="tl-card">

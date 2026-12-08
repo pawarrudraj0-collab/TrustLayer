@@ -132,6 +132,14 @@ export interface ApiAuditEvent {
   createdAt: string;
 }
 
+export interface ApiTimelineEvent {
+  id: string;
+  timestamp: string;
+  category: 'evidence' | 'transcript' | 'finding' | 'correlation' | 'audit';
+  title: string;
+  detail: string;
+}
+
 export function createTrustLayerApiClient(config: ApiClientConfig) {
   const baseUrl = config.baseUrl.replace(/\/+$/, '');
 
@@ -293,16 +301,27 @@ export function createTrustLayerApiClient(config: ApiClientConfig) {
 
     triggerAnalysis(
       investigationId: string,
-      evidenceId?: string,
+      options?: string | { evidenceId?: string; runExternalInference?: boolean },
     ): Promise<{
       investigationId: string;
       findings: ApiFinding[];
       assessment: ApiAssessment | null;
     }> {
+      const payload =
+        typeof options === 'string'
+          ? { evidenceId: options }
+          : (options ?? {});
       return request(`/api/v1/investigations/${investigationId}/analyze`, {
         method: 'POST',
-        body: JSON.stringify(evidenceId ? { evidenceId } : {}),
+        body: JSON.stringify(payload),
       });
+    },
+
+    getTimeline(investigationId: string): Promise<{
+      investigationId: string;
+      events: ApiTimelineEvent[];
+    }> {
+      return request(`/api/v1/investigations/${investigationId}/timeline`);
     },
 
     getFindings(investigationId: string): Promise<{

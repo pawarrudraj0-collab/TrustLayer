@@ -14,6 +14,10 @@ export interface ApiConfig {
   aiEngineSharedSecret: string | undefined;
   aiEngineTimeoutMs: number;
   externalInferenceEnabled: boolean;
+  externalInferenceProvider: string | undefined;
+  externalInferenceEndpoint: string | undefined;
+  externalInferenceModelId: string | undefined;
+  externalInferenceApiKey: string | undefined;
   disclosureVersion: string;
   signedUploadTtlSeconds: number;
   outboxPollIntervalMs: number;
@@ -143,6 +147,16 @@ export function loadApiConfig(
       source['EXTERNAL_INFERENCE_ENABLED'],
       false,
     ),
+    externalInferenceProvider: optionalStr(
+      source['EXTERNAL_INFERENCE_PROVIDER'],
+    ),
+    externalInferenceEndpoint: optionalStr(
+      source['EXTERNAL_INFERENCE_ENDPOINT'],
+    ),
+    externalInferenceModelId: optionalStr(
+      source['EXTERNAL_INFERENCE_MODEL_ID'],
+    ),
+    externalInferenceApiKey: optionalStr(source['EXTERNAL_INFERENCE_API_KEY']),
     disclosureVersion: optionalStr(source['DISCLOSURE_VERSION']) ?? '1.0.0',
     signedUploadTtlSeconds: parseIntInRange(
       source['SIGNED_UPLOAD_TTL_SECONDS'],
