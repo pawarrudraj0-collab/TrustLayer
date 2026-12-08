@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { ForbiddenError, UnauthorizedError } from '../lib/errors.js';
 import type { SupabaseClientFactory } from '../lib/supabase.js';
 
+export type OrganizationRole = 'owner' | 'admin' | 'member' | 'viewer';
 export type InvestigationRole = 'owner' | 'editor' | 'reviewer' | 'viewer';
 
 export interface AuthContext {
@@ -58,6 +59,24 @@ export function getAuthContext(req: Request): AuthContext {
     throw new UnauthorizedError('Authentication context missing');
   }
   return req.auth;
+}
+
+export async function assertOrganizationRole(
+  getRole: (
+    organizationId: string,
+    userId: string,
+  ) => Promise<OrganizationRole | null>,
+  organizationId: string,
+  userId: string,
+  allowedRoles: readonly OrganizationRole[],
+): Promise<OrganizationRole> {
+  const role = await getRole(organizationId, userId);
+  if (!role || !allowedRoles.includes(role)) {
+    throw new ForbiddenError(
+      'You do not have the required organization role for this action',
+    );
+  }
+  return role;
 }
 
 export async function assertInvestigationRole(

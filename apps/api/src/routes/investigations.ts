@@ -8,6 +8,7 @@ import type { ApiConfig } from '../config/env.js';
 import { NotFoundError, ValidationError } from '../lib/errors.js';
 import {
   assertInvestigationRole,
+  assertOrganizationRole,
   getAuthContext,
 } from '../middleware/auth.js';
 import type { AiEngineClient } from '../services/aiEngineClient.js';
@@ -44,9 +45,21 @@ export function createInvestigationsRouter(
       const auth = getAuthContext(req);
       const parsed = createInvestigationSchema.parse(req.body);
 
-      const organizationId =
-        parsed.organizationId ??
-        (await store.ensurePersonalOrganization(auth.userId, auth.email));
+      let organizationId: string;
+      if (parsed.organizationId) {
+        await assertOrganizationRole(
+          store.getOrganizationRole.bind(store),
+          parsed.organizationId,
+          auth.userId,
+          ['owner', 'admin', 'member'],
+        );
+        organizationId = parsed.organizationId;
+      } else {
+        organizationId = await store.ensurePersonalOrganization(
+          auth.userId,
+          auth.email,
+        );
+      }
 
       const created = await store.createInvestigationWithOwner({
         organizationId,

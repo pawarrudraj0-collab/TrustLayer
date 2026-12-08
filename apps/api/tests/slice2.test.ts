@@ -38,6 +38,9 @@ function createSlice2Harness() {
   const outboxJobs: OutboxJobRecord[] = [];
 
   const store: TrustLayerStore = {
+    async getOrganizationRole(_orgId, userId) {
+      return userId === OWNER_ID ? 'owner' : null;
+    },
     async getInvestigationRole(investigationId, userId) {
       return roles.get(investigationId)?.get(userId) ?? null;
     },

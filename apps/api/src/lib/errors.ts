@@ -84,12 +84,10 @@ export function errorHandler(
     return;
   }
 
-  const message =
-    err instanceof Error ? err.message : 'An unexpected error occurred';
   res.status(500).json({
     error: {
       code: 'INTERNAL_SERVER_ERROR',
-      message,
+      message: 'An unexpected error occurred',
     },
   });
 }

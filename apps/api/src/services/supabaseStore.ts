@@ -9,7 +9,7 @@ import {
 } from '@trustlayer/shared-types';
 import { NotFoundError } from '../lib/errors.js';
 import type { SupabaseClientFactory } from '../lib/supabase.js';
-import type { InvestigationRole } from '../middleware/auth.js';
+import type { InvestigationRole, OrganizationRole } from '../middleware/auth.js';
 import type {
   AnalysisFindingRecord,
   AnalysisRunRecord,
@@ -98,6 +98,22 @@ export function createSupabaseTrustLayerStore(
   factory: SupabaseClientFactory,
 ): TrustLayerStore {
   return {
+    async getOrganizationRole(
+      organizationId: string,
+      userId: string,
+    ): Promise<OrganizationRole | null> {
+      const client = factory.createServiceRoleClient();
+      const { data, error } = await client
+        .from('organization_members')
+        .select('role')
+        .eq('organization_id', organizationId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      return (data?.role as OrganizationRole | undefined) ?? null;
+    },
+
     async getInvestigationRole(
       investigationId: string,
       userId: string,

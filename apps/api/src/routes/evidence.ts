@@ -21,7 +21,11 @@ import type { TrustLayerStore } from '../services/trustlayerStore.js';
 
 function sanitizeFileName(fileName: string): string {
   const base = path.posix.basename(fileName.replace(/\\/g, '/'));
-  return base.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 128) || 'evidence.bin';
+  const cleaned = base
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^\.+/, '')
+    .slice(0, 128);
+  return cleaned || 'evidence.bin';
 }
 
 export function createEvidenceRouter(

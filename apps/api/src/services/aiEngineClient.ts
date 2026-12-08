@@ -372,9 +372,16 @@ export function createAiEngineClient(config: ApiConfig): AiEngineClient {
           config.aiEngineTimeoutMs,
         );
 
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (config.aiEngineSharedSecret) {
+          headers['X-TrustLayer-Internal-Secret'] = config.aiEngineSharedSecret;
+        }
+
         const response = await fetch(`${config.aiEngineBaseUrl}/analyze`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           signal: controller.signal,
           body: JSON.stringify({
             investigationId: input.investigationId,
@@ -468,9 +475,16 @@ export function createAiEngineClient(config: ApiConfig): AiEngineClient {
           config.aiEngineTimeoutMs,
         );
 
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (config.aiEngineSharedSecret) {
+          headers['X-TrustLayer-Internal-Secret'] = config.aiEngineSharedSecret;
+        }
+
         const response = await fetch(`${config.aiEngineBaseUrl}/correlate`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           signal: controller.signal,
           body: JSON.stringify(params),
         });

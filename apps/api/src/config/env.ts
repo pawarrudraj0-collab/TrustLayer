@@ -9,6 +9,7 @@ export interface ApiConfig {
   storageBucketEvidence: string;
   redisUrl: string | undefined;
   aiEngineBaseUrl: string | undefined;
+  aiEngineSharedSecret: string | undefined;
   aiEngineTimeoutMs: number;
   externalInferenceEnabled: boolean;
   disclosureVersion: string;
@@ -68,6 +69,7 @@ export function loadApiConfig(
       optionalStr(env['STORAGE_BUCKET_EVIDENCE']) ?? 'trustlayer-evidence',
     redisUrl: optionalStr(env['REDIS_URL']),
     aiEngineBaseUrl: optionalStr(env['AI_ENGINE_BASE_URL']),
+    aiEngineSharedSecret: optionalStr(env['AI_ENGINE_SHARED_SECRET']),
     aiEngineTimeoutMs: parseIntInRange(
       env['AI_ENGINE_TIMEOUT_MS'],
       10000,

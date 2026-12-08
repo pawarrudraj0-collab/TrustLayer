@@ -51,7 +51,11 @@ export class OutboxWorker {
       const investigation = await this.store.getInvestigationById(
         job.investigationId,
       );
-      if (!investigation || investigation.status === 'deletion_pending') {
+      if (
+        !investigation ||
+        investigation.status === 'deletion_pending' ||
+        investigation.status === 'archived'
+      ) {
         await this.store.completeOutboxJob(job.id);
         return 'skipped';
       }

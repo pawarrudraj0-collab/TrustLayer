@@ -30,6 +30,16 @@ export function mountTrustLayerApp(
     bindEvents();
   }
 
+  async function runSafely(action: () => Promise<void>) {
+    try {
+      await action();
+    } catch (err) {
+      state.statusMessage =
+        err instanceof Error ? err.message : 'Request failed';
+      render();
+    }
+  }
+
   async function refreshSelected(investigationId: string) {
     const [
       { investigation },
@@ -63,25 +73,27 @@ export function mountTrustLayerApp(
     const createForm = rootElement.querySelector<HTMLFormElement>(
       'form[data-form="create-investigation"]',
     );
-    createForm?.addEventListener('submit', async (event) => {
+    createForm?.addEventListener('submit', (event) => {
       event.preventDefault();
-      const formData = new FormData(createForm);
-      const title = String(formData.get('title') ?? '').trim();
-      const description = String(formData.get('description') ?? '').trim();
-      if (!title) return;
+      void runSafely(async () => {
+        const formData = new FormData(createForm);
+        const title = String(formData.get('title') ?? '').trim();
+        const description = String(formData.get('description') ?? '').trim();
+        if (!title) return;
 
-      const { investigation } = await client.createInvestigation({
-        title,
-        ...(description ? { description } : {}),
-        externalInferenceConsent: {
-          allowExternalInference: false,
-          allowThirdPartyProviders: false,
-          allowDerivedArtifactRetention: false,
-        },
+        const { investigation } = await client.createInvestigation({
+          title,
+          ...(description ? { description } : {}),
+          externalInferenceConsent: {
+            allowExternalInference: false,
+            allowThirdPartyProviders: false,
+            allowDerivedArtifactRetention: false,
+          },
+        });
+        state.selectedInvestigation = investigation;
+        state.statusMessage = `Created ${investigation.caseCode}`;
+        await reloadAll();
       });
-      state.selectedInvestigation = investigation;
-      state.statusMessage = `Created ${investigation.caseCode}`;
-      await reloadAll();
     });
 
     rootElement
@@ -89,98 +101,111 @@ export function mountTrustLayerApp(
         'button[data-action="select-investigation"]',
       )
       .forEach((btn) => {
-        btn.addEventListener('click', async () => {
+        btn.addEventListener('click', () => {
           const id = btn.dataset['id'];
           if (!id) return;
-          await refreshSelected(id);
-          render();
+          void runSafely(async () => {
+            await refreshSelected(id);
+            render();
+          });
         });
       });
 
     const uploadForm = rootElement.querySelector<HTMLFormElement>(
       'form[data-form="upload-evidence"]',
     );
-    uploadForm?.addEventListener('submit', async (event) => {
+    uploadForm?.addEventListener('submit', (event) => {
       event.preventDefault();
-      if (!state.selectedInvestigation) return;
-      const formData = new FormData(uploadForm);
-      const modality = String(formData.get('modality') ?? 'image') as Modality;
-      const fileInput = uploadForm.querySelector<HTMLInputElement>(
-        'input[name="file"]',
-      );
-      const file = fileInput?.files?.[0];
-      if (!file) return;
+      void runSafely(async () => {
+        if (!state.selectedInvestigation) return;
+        const formData = new FormData(uploadForm);
+        const modality = String(formData.get('modality') ?? 'image') as Modality;
+        const fileInput = uploadForm.querySelector<HTMLInputElement>(
+          'input[name="file"]',
+        );
+        const file = fileInput?.files?.[0];
+        if (!file) return;
 
-      const uploadMeta = await client.requestUploadUrl({
-        investigationId: state.selectedInvestigation.id,
-        modality,
-        fileName: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        byteSize: file.size,
+        const uploadMeta = await client.requestUploadUrl({
+          investigationId: state.selectedInvestigation.id,
+          modality,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          byteSize: file.size,
+        });
+
+        const uploadRes = await fetch(uploadMeta.signedUploadUrl, {
+          method: 'PUT',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        });
+        if (!uploadRes.ok) {
+          throw new Error(`Signed upload failed (${uploadRes.status})`);
+        }
+
+        await client.completeUpload(uploadMeta.evidenceId, {
+          investigationId: state.selectedInvestigation.id,
+          storageKey: uploadMeta.storageKey,
+          byteSize: file.size,
+        });
+
+        state.statusMessage = `Uploaded ${file.name}`;
+        await refreshSelected(state.selectedInvestigation.id);
+        render();
       });
-
-      await fetch(uploadMeta.signedUploadUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        body: file,
-      });
-
-      await client.completeUpload(uploadMeta.evidenceId, {
-        investigationId: state.selectedInvestigation.id,
-        storageKey: uploadMeta.storageKey,
-        byteSize: file.size,
-      });
-
-      state.statusMessage = `Uploaded ${file.name}`;
-      await refreshSelected(state.selectedInvestigation.id);
-      render();
     });
 
     const analyzeBtn = rootElement.querySelector<HTMLButtonElement>(
       'button[data-action="trigger-analysis"]',
     );
-    analyzeBtn?.addEventListener('click', async () => {
-      if (!state.selectedInvestigation) return;
-      await client.triggerAnalysis(state.selectedInvestigation.id);
-      state.statusMessage = 'Analysis completed';
-      await refreshSelected(state.selectedInvestigation.id);
-      render();
+    analyzeBtn?.addEventListener('click', () => {
+      void runSafely(async () => {
+        if (!state.selectedInvestigation) return;
+        await client.triggerAnalysis(state.selectedInvestigation.id);
+        state.statusMessage = 'Analysis completed';
+        await refreshSelected(state.selectedInvestigation.id);
+        render();
+      });
     });
 
     const correlateBtn = rootElement.querySelector<HTMLButtonElement>(
       'button[data-action="trigger-correlation"]',
     );
-    correlateBtn?.addEventListener('click', async () => {
-      if (!state.selectedInvestigation) return;
-      await client.correlateInvestigation(state.selectedInvestigation.id);
-      state.statusMessage = 'Correlation updated';
-      await refreshSelected(state.selectedInvestigation.id);
-      render();
+    correlateBtn?.addEventListener('click', () => {
+      void runSafely(async () => {
+        if (!state.selectedInvestigation) return;
+        await client.correlateInvestigation(state.selectedInvestigation.id);
+        state.statusMessage = 'Correlation updated';
+        await refreshSelected(state.selectedInvestigation.id);
+        render();
+      });
     });
 
     rootElement
       .querySelectorAll<HTMLButtonElement>('button[data-action="export-report"]')
       .forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          if (!state.selectedInvestigation) return;
-          const format = btn.dataset['format'] === 'pdf' ? 'pdf' : 'json';
-          const { report } = await client.generateReport(
-            state.selectedInvestigation.id,
-            format,
-          );
-          const blob = await client.downloadReport(report.id);
-          const url = URL.createObjectURL(blob);
-          const anchor = document.createElement('a');
-          anchor.href = url;
-          anchor.download = `trustlayer-${state.selectedInvestigation.caseCode}.${format}`;
-          anchor.click();
-          URL.revokeObjectURL(url);
-          state.statusMessage = `Exported ${format.toUpperCase()} report`;
-          render();
+        btn.addEventListener('click', () => {
+          void runSafely(async () => {
+            if (!state.selectedInvestigation) return;
+            const format = btn.dataset['format'] === 'pdf' ? 'pdf' : 'json';
+            const { report } = await client.generateReport(
+              state.selectedInvestigation.id,
+              format,
+            );
+            const blob = await client.downloadReport(report.id);
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = `trustlayer-${state.selectedInvestigation.caseCode}.${format}`;
+            anchor.click();
+            URL.revokeObjectURL(url);
+            state.statusMessage = `Exported ${format.toUpperCase()} report`;
+            render();
+          });
         });
       });
   }
 
-  void reloadAll();
+  void runSafely(reloadAll);
   return { reloadAll };
 }

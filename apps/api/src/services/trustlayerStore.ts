@@ -6,7 +6,7 @@ import type {
   Modality,
   TrustVerdict,
 } from '@trustlayer/shared-types';
-import type { InvestigationRole } from '../middleware/auth.js';
+import type { InvestigationRole, OrganizationRole } from '../middleware/auth.js';
 
 export interface InvestigationRecord {
   id: string;
@@ -138,6 +138,11 @@ export interface OutboxJobRecord {
 }
 
 export interface TrustLayerStore {
+  getOrganizationRole(
+    organizationId: string,
+    userId: string,
+  ): Promise<OrganizationRole | null>;
+
   getInvestigationRole(
     investigationId: string,
     userId: string,

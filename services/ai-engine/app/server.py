@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+
+MAX_REQUEST_BYTES = 50 * 1024 * 1024  # 50 MiB
 
 from app.assessment.synthesizer import synthesize_assessment
 from app.audio.analyzer import analyze_audio
@@ -137,7 +140,31 @@ def create_handler(config: AiEngineConfig) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             try:
-                length = int(self.headers.get("Content-Length", "0"))
+                if config.shared_secret:
+                    provided = self.headers.get("X-TrustLayer-Internal-Secret", "")
+                    if not hmac.compare_digest(provided, config.shared_secret):
+                        self._send_json(
+                            HTTPStatus.UNAUTHORIZED,
+                            {"error": "Unauthorized internal request"},
+                        )
+                        return
+
+                raw_len = self.headers.get("Content-Length")
+                if raw_len is None:
+                    self._send_json(
+                        HTTPStatus.LENGTH_REQUIRED,
+                        {"error": "Content-Length header is required"},
+                    )
+                    return
+
+                length = int(raw_len)
+                if length < 0 or length > MAX_REQUEST_BYTES:
+                    self._send_json(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        {"error": "Request body exceeds maximum allowed size"},
+                    )
+                    return
+
                 raw = self.rfile.read(length)
                 payload = json.loads(raw.decode("utf-8"))
 
