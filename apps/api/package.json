@@ -5,10 +5,12 @@
   "type": "module",
   "main": "./dist/src/index.js",
   "scripts": {
+    "dev": "tsc -p tsconfig.json && node dist/src/index.js",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "tsc --noEmit -p tsconfig.json",
     "test": "tsc -p tsconfig.json && node --test dist/tests/*.test.js",
+    "verify:live": "tsc -p tsconfig.json && node dist/src/scripts/verifyLive.js",
     "start": "node dist/src/index.js"
   },
   "dependencies": {

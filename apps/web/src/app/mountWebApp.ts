@@ -1,5 +1,6 @@
 import { createTrustLayerApiClient } from '@trustlayer/api-client';
 import type { Modality } from '@trustlayer/shared-types';
+import type { WebAuthController } from '../auth/supabaseAuth.js';
 import {
   renderInvestigationWorkspaceHtml,
   type WorkspaceViewState,
@@ -9,6 +10,7 @@ export function mountTrustLayerApp(
   rootElement: HTMLElement,
   apiBaseUrl: string,
   getAccessToken: () => string | null | Promise<string | null>,
+  authController?: WebAuthController,
 ) {
   const client = createTrustLayerApiClient({
     baseUrl: apiBaseUrl,
@@ -23,6 +25,8 @@ export function mountTrustLayerApp(
     entities: [],
     relationships: [],
     assessment: null,
+    userEmail: null,
+    authConfigured: authController?.isConfigured() ?? false,
   };
 
   function render() {
@@ -59,6 +63,16 @@ export function mountTrustLayerApp(
   }
 
   async function reloadAll() {
+    if (authController) {
+      state.userEmail = await authController.getUserEmail();
+      const token = await getAccessToken();
+      if (!token) {
+        state.investigations = [];
+        state.selectedInvestigation = null;
+        render();
+        return;
+      }
+    }
     const { investigations } = await client.listInvestigations();
     state.investigations = investigations;
     if (state.selectedInvestigation) {
@@ -70,6 +84,49 @@ export function mountTrustLayerApp(
   }
 
   function bindEvents() {
+    const authForm = rootElement.querySelector<HTMLFormElement>(
+      'form[data-form="auth-login"]',
+    );
+    authForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void runSafely(async () => {
+        if (!authController) return;
+        const formData = new FormData(authForm);
+        const email = String(formData.get('email') ?? '').trim();
+        const password = String(formData.get('password') ?? '');
+        await authController.signIn(email, password);
+        state.statusMessage = 'Signed in';
+        await reloadAll();
+      });
+    });
+
+    const signUpBtn = rootElement.querySelector<HTMLButtonElement>(
+      'button[data-action="auth-signup"]',
+    );
+    signUpBtn?.addEventListener('click', () => {
+      void runSafely(async () => {
+        if (!authController || !authForm) return;
+        const formData = new FormData(authForm);
+        const email = String(formData.get('email') ?? '').trim();
+        const password = String(formData.get('password') ?? '');
+        await authController.signUp(email, password);
+        state.statusMessage = 'Sign-up submitted; check email if confirmation is enabled';
+        render();
+      });
+    });
+
+    const signOutBtn = rootElement.querySelector<HTMLButtonElement>(
+      'button[data-action="sign-out"]',
+    );
+    signOutBtn?.addEventListener('click', () => {
+      void runSafely(async () => {
+        if (!authController) return;
+        await authController.signOut();
+        state.statusMessage = 'Signed out';
+        await reloadAll();
+      });
+    });
+
     const createForm = rootElement.querySelector<HTMLFormElement>(
       'form[data-form="create-investigation"]',
     );

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 _TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSY_VALUES = frozenset({"0", "false", "no", "off", ""})
@@ -65,8 +66,28 @@ class AiEngineConfig:
     external_inference: ExternalInferenceConfig
 
 
+def _load_dotenv_into_environ() -> None:
+    """Load .env from service or monorepo root without overwriting existing env vars."""
+    here = Path(__file__).resolve()
+    for parent in list(here.parents)[:5]:
+        env_file = parent / ".env"
+        if not env_file.is_file():
+            continue
+        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+
+
 def load_config(env: Mapping[str, str] | None = None) -> AiEngineConfig:
     """Load and validate AI engine configuration from an environment mapping."""
+    if env is None:
+        _load_dotenv_into_environ()
     source = os.environ if env is None else env
 
     port = _parse_int(

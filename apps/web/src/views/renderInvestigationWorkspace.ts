@@ -16,6 +16,8 @@ export interface WorkspaceViewState {
   entities?: ApiExtractedEntity[];
   relationships?: ApiEvidenceRelationship[];
   assessment: ApiAssessment | null;
+  userEmail?: string | null;
+  authConfigured?: boolean;
   statusMessage?: string;
 }
 
@@ -102,16 +104,42 @@ export function renderInvestigationWorkspaceHtml(
     `
     : '';
 
+  const authBar = state.userEmail
+    ? `
+      <section class="tl-card" style="margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div style="font-size:14px;">
+          Signed in as <strong>${escapeHtml(state.userEmail)}</strong>
+        </div>
+        <button class="tl-btn" data-action="sign-out">Sign Out</button>
+      </section>
+    `
+    : `
+      <section class="tl-card" style="margin-bottom:20px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:15px;">Investigator Session</h2>
+          <span class="tl-badge">${state.authConfigured === false ? 'Supabase Auth Not Configured' : 'Sign In Required'}</span>
+        </div>
+        <form data-form="auth-login" style="display:flex;gap:10px;flex-wrap:wrap;">
+          <input class="tl-input" style="flex:1;min-width:200px;" type="email" name="email" placeholder="you@organization.org" required />
+          <input class="tl-input" style="flex:1;min-width:180px;" type="password" name="password" placeholder="Password" required />
+          <button class="tl-btn tl-btn-primary" type="submit" data-auth-mode="signin">Sign In</button>
+          <button class="tl-btn" type="button" data-action="auth-signup">Sign Up</button>
+        </form>
+      </section>
+    `;
+
   return `
     <style>${LIGHT_MODE_STYLESHEET}</style>
     <main class="tl-shell">
       <header style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:28px;border-bottom:1px solid var(--tl-border);padding-bottom:16px;">
         <div>
-          <span class="tl-badge" style="margin-bottom:8px;">Project TrustLayer · Slice 2</span>
+          <span class="tl-badge" style="margin-bottom:8px;">Project TrustLayer · Light Workspace</span>
           <h1 style="margin:0;font-size:24px;font-weight:700;">Evidence & Epistemic Workspace</h1>
         </div>
         ${state.statusMessage ? `<span class="tl-badge">${escapeHtml(state.statusMessage)}</span>` : ''}
       </header>
+
+      ${authBar}
 
       <section class="tl-card" style="margin-bottom:24px;">
         <h2 style="margin:0 0 12px;font-size:16px;">Create Investigation</h2>

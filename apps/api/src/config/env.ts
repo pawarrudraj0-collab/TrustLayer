@@ -1,3 +1,5 @@
+import { loadDotEnvFiles } from './dotenv.js';
+
 export interface ApiConfig {
   nodeEnv: string;
   host: string;
@@ -54,36 +56,95 @@ function optionalStr(raw: string | undefined): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export function loadApiConfig(
-  env: Record<string, string | undefined> = process.env,
-): ApiConfig {
+export interface StartupDiagnostics {
+  ready: boolean;
+  warnings: string[];
+  readiness: {
+    supabaseConfigured: boolean;
+    serviceRoleConfigured: boolean;
+    aiEngineConfigured: boolean;
+    redisConfigured: boolean;
+    externalInferenceEnabled: boolean;
+  };
+}
+
+export function validateStartupConfig(config: ApiConfig): StartupDiagnostics {
+  const supabaseConfigured = Boolean(config.supabaseUrl && config.supabaseAnonKey);
+  const serviceRoleConfigured = Boolean(
+    config.supabaseUrl && config.supabaseServiceRoleKey,
+  );
+  const aiEngineConfigured = Boolean(config.aiEngineBaseUrl);
+  const redisConfigured = Boolean(config.redisUrl);
+
+  const warnings: string[] = [];
+  if (!supabaseConfigured) {
+    warnings.push(
+      'SUPABASE_URL or SUPABASE_ANON_KEY is not set; JWT verification is disabled.',
+    );
+  }
+  if (!serviceRoleConfigured) {
+    warnings.push(
+      'SUPABASE_SERVICE_ROLE_KEY is not set; trusted DB/storage operations will fail.',
+    );
+  }
+  if (!aiEngineConfigured) {
+    warnings.push(
+      'AI_ENGINE_BASE_URL is not set; analysis will use local deterministic fallback.',
+    );
+  }
+  if (!redisConfigured) {
+    warnings.push(
+      'REDIS_URL is not set; outbox dispatch will use db_outbox_only fallback.',
+    );
+  }
+
   return {
-    nodeEnv: optionalStr(env['NODE_ENV']) ?? 'development',
-    host: optionalStr(env['API_HOST']) ?? '0.0.0.0',
-    port: parseIntInRange(env['API_PORT'], 4000, 1, 65535, 'API_PORT'),
-    corsOrigin: optionalStr(env['CORS_ORIGIN']) ?? 'http://localhost:3000',
-    supabaseUrl: optionalStr(env['SUPABASE_URL']),
-    supabaseAnonKey: optionalStr(env['SUPABASE_ANON_KEY']),
-    supabaseServiceRoleKey: optionalStr(env['SUPABASE_SERVICE_ROLE_KEY']),
+    ready: supabaseConfigured && serviceRoleConfigured,
+    warnings,
+    readiness: {
+      supabaseConfigured,
+      serviceRoleConfigured,
+      aiEngineConfigured,
+      redisConfigured,
+      externalInferenceEnabled: config.externalInferenceEnabled,
+    },
+  };
+}
+
+export function loadApiConfig(
+  env?: Record<string, string | undefined>,
+): ApiConfig {
+  const source = env ?? process.env;
+  if (!env) {
+    loadDotEnvFiles(process.cwd(), source);
+  }
+  return {
+    nodeEnv: optionalStr(source['NODE_ENV']) ?? 'development',
+    host: optionalStr(source['API_HOST']) ?? '0.0.0.0',
+    port: parseIntInRange(source['API_PORT'], 4000, 1, 65535, 'API_PORT'),
+    corsOrigin: optionalStr(source['CORS_ORIGIN']) ?? 'http://localhost:3000',
+    supabaseUrl: optionalStr(source['SUPABASE_URL']),
+    supabaseAnonKey: optionalStr(source['SUPABASE_ANON_KEY']),
+    supabaseServiceRoleKey: optionalStr(source['SUPABASE_SERVICE_ROLE_KEY']),
     storageBucketEvidence:
-      optionalStr(env['STORAGE_BUCKET_EVIDENCE']) ?? 'trustlayer-evidence',
-    redisUrl: optionalStr(env['REDIS_URL']),
-    aiEngineBaseUrl: optionalStr(env['AI_ENGINE_BASE_URL']),
-    aiEngineSharedSecret: optionalStr(env['AI_ENGINE_SHARED_SECRET']),
+      optionalStr(source['STORAGE_BUCKET_EVIDENCE']) ?? 'trustlayer-evidence',
+    redisUrl: optionalStr(source['REDIS_URL']),
+    aiEngineBaseUrl: optionalStr(source['AI_ENGINE_BASE_URL']),
+    aiEngineSharedSecret: optionalStr(source['AI_ENGINE_SHARED_SECRET']),
     aiEngineTimeoutMs: parseIntInRange(
-      env['AI_ENGINE_TIMEOUT_MS'],
+      source['AI_ENGINE_TIMEOUT_MS'],
       10000,
       500,
       60000,
       'AI_ENGINE_TIMEOUT_MS',
     ),
     externalInferenceEnabled: parseBool(
-      env['EXTERNAL_INFERENCE_ENABLED'],
+      source['EXTERNAL_INFERENCE_ENABLED'],
       false,
     ),
-    disclosureVersion: optionalStr(env['DISCLOSURE_VERSION']) ?? '1.0.0',
+    disclosureVersion: optionalStr(source['DISCLOSURE_VERSION']) ?? '1.0.0',
     signedUploadTtlSeconds: parseIntInRange(
-      env['SIGNED_UPLOAD_TTL_SECONDS'],
+      source['SIGNED_UPLOAD_TTL_SECONDS'],
       300,
       60,
       3600,

@@ -35,7 +35,7 @@ export function createApp(deps: AppDependencies): Express {
   app.use(cors({ origin: deps.config.corsOrigin }));
   app.use(express.json({ limit: '1mb' }));
 
-  app.use('/health', createHealthRouter());
+  app.use('/health', createHealthRouter(deps.config));
 
   const requireAuth = createAuthMiddleware(deps.supabaseFactory);
   const v1 = express.Router();

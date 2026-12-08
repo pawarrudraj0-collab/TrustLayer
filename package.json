@@ -9,10 +9,14 @@
     "packages/*"
   ],
   "scripts": {
+    "dev:api": "pnpm --filter @trustlayer/api dev",
+    "dev:web": "pnpm --filter @trustlayer/web dev",
+    "dev:ai": "python -m app.server",
     "typecheck": "pnpm -r --if-present typecheck",
     "lint": "pnpm -r --if-present lint",
     "build": "pnpm -r --if-present build",
-    "test": "pnpm -r --if-present test"
+    "test": "pnpm -r --if-present test",
+    "verify:live": "pnpm --filter @trustlayer/api verify:live"
   },
   "devDependencies": {
     "typescript": "^5.7.2"
