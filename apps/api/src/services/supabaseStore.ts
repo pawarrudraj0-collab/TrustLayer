@@ -156,7 +156,7 @@ export function createSupabaseTrustLayerStore(
       });
       if (syncError) throw new Error(syncError.message);
 
-      const slug = `personal-${userId.slice(0, 12).toLowerCase()}`;
+      const slug = `personal-${userId.toLowerCase()}`;
       const { data: org, error: orgError } = await client.rpc(
         'fn_bootstrap_personal_org',
         {
@@ -284,10 +284,13 @@ export function createSupabaseTrustLayerStore(
         .update(updatePayload)
         .eq('id', investigationId)
         .select('*')
-        .single();
+        .maybeSingle();
 
-      if (error || !data) {
-        throw new Error(error?.message ?? 'Failed to update investigation');
+      if (error) {
+        throw new Error(error.message);
+      }
+      if (!data) {
+        throw new NotFoundError('Investigation not found');
       }
       return mapInvestigation(data as DbInvestigationRow);
     },
@@ -301,10 +304,13 @@ export function createSupabaseTrustLayerStore(
         .update({ status: 'archived' })
         .eq('id', investigationId)
         .select('*')
-        .single();
+        .maybeSingle();
 
-      if (error || !data) {
-        throw new Error(error?.message ?? 'Failed to archive investigation');
+      if (error) {
+        throw new Error(error.message);
+      }
+      if (!data) {
+        throw new NotFoundError('Investigation not found');
       }
       return mapInvestigation(data as DbInvestigationRow);
     },
@@ -328,7 +334,7 @@ export function createSupabaseTrustLayerStore(
         .from('outbox_jobs')
         .update({ status: 'dead_letter' })
         .eq('investigation_id', investigationId)
-        .in('status', ['pending', 'claimed'])
+        .in('status', ['pending', 'claimed', 'failed'])
         .select('id');
 
       if (error) throw new Error(error.message);
@@ -380,10 +386,9 @@ export function createSupabaseTrustLayerStore(
 
     async deleteInvestigationRecord(investigationId: string): Promise<void> {
       const client = factory.createServiceRoleClient();
-      const { error } = await client
-        .from('investigations')
-        .delete()
-        .eq('id', investigationId);
+      const { error } = await client.rpc('fn_delete_investigation_trusted', {
+        p_investigation_id: investigationId,
+      });
       if (error) throw new Error(error.message);
     },
 
@@ -438,7 +443,7 @@ export function createSupabaseTrustLayerStore(
           ? { targetTable: row.target_table }
           : {}),
         ...(row.target_id !== null ? { targetId: row.target_id } : {}),
-        metadata: row.metadata,
+        metadata: row.metadata ?? {},
         createdAt: row.created_at,
       }));
     },
@@ -502,12 +507,13 @@ export function createSupabaseTrustLayerStore(
         })
         .eq('id', investigationId)
         .select('*')
-        .single();
+        .maybeSingle();
 
-      if (updateError || !updated) {
-        throw new Error(
-          updateError?.message ?? 'Failed to update investigation consent',
-        );
+      if (updateError) {
+        throw new Error(updateError.message);
+      }
+      if (!updated) {
+        throw new NotFoundError('Investigation not found');
       }
 
       const reasonWithDisclosure = consent.reason
@@ -639,12 +645,13 @@ export function createSupabaseTrustLayerStore(
         })
         .eq('id', params.evidenceId)
         .select('*')
-        .single();
+        .maybeSingle();
 
-      if (error || !data) {
-        throw new Error(
-          error?.message ?? 'Failed to mark evidence item as uploaded',
-        );
+      if (error) {
+        throw new Error(error.message);
+      }
+      if (!data) {
+        throw new NotFoundError('Evidence item not found');
       }
       return mapEvidence(data as DbEvidenceRow);
     },
@@ -655,7 +662,7 @@ export function createSupabaseTrustLayerStore(
         .from('outbox_jobs')
         .update({ status: 'dead_letter' })
         .contains('payload', { evidenceId })
-        .in('status', ['pending', 'claimed'])
+        .in('status', ['pending', 'claimed', 'failed'])
         .select('id');
 
       if (error) throw new Error(error.message);
@@ -830,10 +837,13 @@ export function createSupabaseTrustLayerStore(
         })
         .eq('id', runId)
         .select('*')
-        .single();
+        .maybeSingle();
 
-      if (error || !data) {
-        throw new Error(error?.message ?? 'Failed to complete analysis run');
+      if (error) {
+        throw new Error(error.message);
+      }
+      if (!data) {
+        throw new NotFoundError('Analysis run not found');
       }
       const row = data as {
         id: string;
@@ -908,10 +918,11 @@ export function createSupabaseTrustLayerStore(
         findingCode: row.finding_code,
         summary: row.summary,
         confidence: row.confidence,
-        limitations: Array.isArray(row.payload['limitations'])
-          ? (row.payload['limitations'] as string[])
-          : [],
-        payload: row.payload,
+        limitations:
+          row.payload && Array.isArray(row.payload['limitations'])
+            ? (row.payload['limitations'] as string[])
+            : [],
+        payload: row.payload ?? {},
         createdAt: row.created_at,
       }));
     },
@@ -951,10 +962,11 @@ export function createSupabaseTrustLayerStore(
         findingCode: row.finding_code,
         summary: row.summary,
         confidence: row.confidence,
-        limitations: Array.isArray(row.payload['limitations'])
-          ? (row.payload['limitations'] as string[])
-          : [],
-        payload: row.payload,
+        limitations:
+          row.payload && Array.isArray(row.payload['limitations'])
+            ? (row.payload['limitations'] as string[])
+            : [],
+        payload: row.payload ?? {},
         createdAt: row.created_at,
       }));
     },
@@ -1003,7 +1015,7 @@ export function createSupabaseTrustLayerStore(
         entityType: row.entity_type,
         entityValue: row.entity_value,
         confidence: row.confidence,
-        metadata: row.metadata,
+        metadata: row.metadata ?? {},
         createdAt: row.created_at,
       }));
     },
@@ -1041,7 +1053,7 @@ export function createSupabaseTrustLayerStore(
         entityType: row.entity_type,
         entityValue: row.entity_value,
         confidence: row.confidence,
-        metadata: row.metadata,
+        metadata: row.metadata ?? {},
         createdAt: row.created_at,
       }));
     },
@@ -1075,9 +1087,12 @@ export function createSupabaseTrustLayerStore(
     async saveEvidenceRelationships(
       params,
     ): Promise<EvidenceRelationshipRecord[]> {
-      if (params.relationships.length === 0) return [];
+      const validRelationships = params.relationships.filter(
+        (r) => r.sourceNodeId !== r.targetNodeId,
+      );
+      if (validRelationships.length === 0) return [];
       const client = factory.createServiceRoleClient();
-      const rows = params.relationships.map((r) => ({
+      const rows = validRelationships.map((r) => ({
         investigation_id: params.investigationId,
         source_node_id: r.sourceNodeId,
         target_node_id: r.targetNodeId,
@@ -1118,7 +1133,7 @@ export function createSupabaseTrustLayerStore(
         relationshipType: row.relationship_type,
         epistemicLevel: row.epistemic_level,
         weight: row.weight,
-        metadata: row.metadata,
+        metadata: row.metadata ?? {},
         createdAt: row.created_at,
       }));
     },
@@ -1154,7 +1169,7 @@ export function createSupabaseTrustLayerStore(
         relationshipType: row.relationship_type,
         epistemicLevel: row.epistemic_level,
         weight: row.weight,
-        metadata: row.metadata,
+        metadata: row.metadata ?? {},
         createdAt: row.created_at,
       }));
     },

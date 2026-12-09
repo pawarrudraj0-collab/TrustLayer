@@ -330,7 +330,8 @@ export function createInvestigationsRouter(
       );
       const targets = evidenceItems.filter(
         (item) =>
-          item.uploadStatus === 'uploaded' &&
+          (item.uploadStatus === 'uploaded' ||
+            item.uploadStatus === 'verified') &&
           (!targetEvidenceId || item.id === targetEvidenceId),
       );
 

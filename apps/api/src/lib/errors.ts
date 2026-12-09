@@ -56,13 +56,33 @@ export class PayloadTooLargeError extends ApiError {
   }
 }
 
+function logServerError(err: unknown, req: Request): void {
+  const errObj = err as
+    | { code?: unknown; message?: unknown; name?: unknown }
+    | undefined;
+  console.error(
+    JSON.stringify({
+      level: 'error',
+      event: 'api_internal_error',
+      method: req.method,
+      path: req.originalUrl ?? req.path,
+      errorName: err instanceof Error ? err.name : typeof err,
+      ...(typeof errObj?.code === 'string' ? { errorCode: errObj.code } : {}),
+      errorMessage: err instanceof Error ? err.message : String(err),
+    }),
+  );
+}
+
 export function errorHandler(
   err: unknown,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction,
 ): void {
   if (err instanceof ApiError) {
+    if (err.statusCode >= 500) {
+      logServerError(err, req);
+    }
     res.status(err.statusCode).json({
       error: {
         code: err.code,
@@ -84,6 +104,7 @@ export function errorHandler(
     return;
   }
 
+  logServerError(err, req);
   res.status(500).json({
     error: {
       code: 'INTERNAL_SERVER_ERROR',

@@ -409,13 +409,18 @@ $$;
 CREATE OR REPLACE FUNCTION public.fn_guard_profiles_protected_columns()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_jwt_role text := pg_catalog.nullif(pg_catalog.current_setting('request.jwt.claim.role', true), '');
+  v_claims_raw text := NULLIF(pg_catalog.current_setting('request.jwt.claims', true), '');
+  v_jwt_role text := COALESCE(
+    NULLIF(pg_catalog.current_setting('request.jwt.claim.role', true), ''),
+    CASE WHEN v_claims_raw IS NOT NULL THEN NULLIF(v_claims_raw::pg_catalog.jsonb ->> 'role', '') ELSE NULL END
+  );
 BEGIN
-  IF current_user <> 'service_role' AND v_jwt_role IS DISTINCT FROM 'service_role' THEN
+  IF current_user NOT IN ('service_role', 'postgres', 'supabase_admin')
+     AND v_jwt_role IS DISTINCT FROM 'service_role' THEN
     IF NEW.id IS DISTINCT FROM OLD.id
        OR NEW.email IS DISTINCT FROM OLD.email
        OR NEW.is_system_admin IS DISTINCT FROM OLD.is_system_admin
@@ -431,13 +436,18 @@ $$;
 CREATE OR REPLACE FUNCTION public.fn_guard_investigations_protected_columns()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_jwt_role text := pg_catalog.nullif(pg_catalog.current_setting('request.jwt.claim.role', true), '');
+  v_claims_raw text := NULLIF(pg_catalog.current_setting('request.jwt.claims', true), '');
+  v_jwt_role text := COALESCE(
+    NULLIF(pg_catalog.current_setting('request.jwt.claim.role', true), ''),
+    CASE WHEN v_claims_raw IS NOT NULL THEN NULLIF(v_claims_raw::pg_catalog.jsonb ->> 'role', '') ELSE NULL END
+  );
 BEGIN
-  IF current_user <> 'service_role' AND v_jwt_role IS DISTINCT FROM 'service_role' THEN
+  IF current_user NOT IN ('service_role', 'postgres', 'supabase_admin')
+     AND v_jwt_role IS DISTINCT FROM 'service_role' THEN
     IF NEW.id IS DISTINCT FROM OLD.id
        OR NEW.organization_id IS DISTINCT FROM OLD.organization_id
        OR NEW.case_code IS DISTINCT FROM OLD.case_code
@@ -460,13 +470,18 @@ $$;
 CREATE OR REPLACE FUNCTION public.fn_guard_evidence_protected_columns()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_jwt_role text := pg_catalog.nullif(pg_catalog.current_setting('request.jwt.claim.role', true), '');
+  v_claims_raw text := NULLIF(pg_catalog.current_setting('request.jwt.claims', true), '');
+  v_jwt_role text := COALESCE(
+    NULLIF(pg_catalog.current_setting('request.jwt.claim.role', true), ''),
+    CASE WHEN v_claims_raw IS NOT NULL THEN NULLIF(v_claims_raw::pg_catalog.jsonb ->> 'role', '') ELSE NULL END
+  );
 BEGIN
-  IF current_user <> 'service_role' AND v_jwt_role IS DISTINCT FROM 'service_role' THEN
+  IF current_user NOT IN ('service_role', 'postgres', 'supabase_admin')
+     AND v_jwt_role IS DISTINCT FROM 'service_role' THEN
     IF NEW.id IS DISTINCT FROM OLD.id
        OR NEW.investigation_id IS DISTINCT FROM OLD.investigation_id
        OR NEW.uploaded_by IS DISTINCT FROM OLD.uploaded_by
@@ -494,7 +509,7 @@ SET search_path = pg_catalog, public
 AS $$
 DECLARE
   v_remaining_owners integer;
-  v_trusted_cascade text := pg_catalog.nullif(pg_catalog.current_setting('app.trusted_cascade_delete', true), '');
+  v_trusted_cascade text := NULLIF(pg_catalog.current_setting('app.trusted_cascade_delete', true), '');
 BEGIN
   IF v_trusted_cascade = 'on' THEN
     IF TG_OP = 'DELETE' THEN
@@ -535,13 +550,22 @@ SET search_path = pg_catalog, public
 AS $$
 DECLARE
   v_remaining_owners integer;
-  v_trusted_cascade text := pg_catalog.nullif(pg_catalog.current_setting('app.trusted_cascade_delete', true), '');
+  v_trusted_cascade text := NULLIF(pg_catalog.current_setting('app.trusted_cascade_delete', true), '');
 BEGIN
   IF v_trusted_cascade = 'on' THEN
     IF TG_OP = 'DELETE' THEN
       RETURN OLD;
     END IF;
     RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'DELETE' AND NOT EXISTS (
+    SELECT 1
+    FROM public.investigations i
+    WHERE i.id = OLD.investigation_id
+      AND i.status <> 'deletion_pending'
+  ) THEN
+    RETURN OLD;
   END IF;
 
   IF OLD.role = 'owner' AND (TG_OP = 'DELETE' OR NEW.role <> 'owner') THEN
@@ -803,6 +827,20 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.fn_delete_investigation_trusted(
+  p_investigation_id uuid
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  PERFORM pg_catalog.set_config('app.trusted_cascade_delete', 'on', true);
+  DELETE FROM public.investigations WHERE id = p_investigation_id;
+END;
+$$;
+
 -- -----------------------------------------------------------------------------
 -- 5. Auth-Bound RLS Helper Functions
 -- -----------------------------------------------------------------------------
@@ -925,6 +963,7 @@ GRANT EXECUTE ON FUNCTION public.fn_create_investigation_with_owner(uuid, uuid, 
 GRANT EXECUTE ON FUNCTION public.fn_transfer_org_ownership(uuid, uuid, uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fn_transfer_investigation_ownership(uuid, uuid, uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fn_delete_organization_trusted(uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.fn_delete_investigation_trusted(uuid) TO service_role;
 
 -- Public anon read access strictly to sanitized sample views
 GRANT SELECT ON public.sample_cases_public TO anon, authenticated;

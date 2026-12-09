@@ -108,7 +108,10 @@ export function createEvidenceRouter(
       if (existing.storageKey !== parsed.storageKey) {
         throw new ValidationError('Storage key does not match awaiting record');
       }
-      if (existing.uploadStatus === 'uploaded') {
+      if (
+        existing.uploadStatus === 'uploaded' ||
+        existing.uploadStatus === 'verified'
+      ) {
         throw new ConflictError('Evidence upload has already been completed');
       }
 

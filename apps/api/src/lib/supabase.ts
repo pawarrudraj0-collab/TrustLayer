@@ -69,14 +69,30 @@ export function createSupabaseClientFactory(
       accessToken: string,
     ): Promise<{ userId: string; email?: string } | null> {
       const userClient = this.createUserClient(accessToken);
-      const { data, error } = await userClient.auth.getUser(accessToken);
-      if (error || !data.user) {
-        return null;
+      let lastThrown: unknown;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const { data, error } = await userClient.auth.getUser(accessToken);
+          if (error || !data.user) {
+            return null;
+          }
+          return {
+            userId: data.user.id,
+            ...(data.user.email !== undefined
+              ? { email: data.user.email }
+              : {}),
+          };
+        } catch (err) {
+          lastThrown = err;
+        }
       }
-      return {
-        userId: data.user.id,
-        ...(data.user.email !== undefined ? { email: data.user.email } : {}),
-      };
+      throw new ApiError(
+        503,
+        'AUTH_SERVICE_UNAVAILABLE',
+        lastThrown instanceof Error
+          ? `Auth verification unavailable: ${lastThrown.message}`
+          : 'Auth verification unavailable',
+      );
     },
   };
 }
