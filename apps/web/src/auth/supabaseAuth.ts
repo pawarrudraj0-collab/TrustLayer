@@ -1,11 +1,17 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+export interface SignUpResult {
+  confirmationRequired: boolean;
+  message: string;
+}
+
 export interface WebAuthController {
   isConfigured(): boolean;
   getAccessToken(): Promise<string | null>;
   getUserEmail(): Promise<string | null>;
   signIn(email: string, password: string): Promise<void>;
-  signUp(email: string, password: string): Promise<void>;
+  signUp(email: string, password: string): Promise<SignUpResult>;
+  signInWithGoogle(): Promise<void>;
   signOut(): Promise<void>;
   onAuthChange(callback: () => void): () => void;
 }
@@ -53,11 +59,37 @@ export function createWebAuthController(
       if (error) throw new Error(error.message);
     },
 
-    async signUp(email: string, password: string): Promise<void> {
+    async signUp(email: string, password: string): Promise<SignUpResult> {
       if (!client) {
         throw new Error('Supabase Auth is not configured in .env');
       }
-      const { error } = await client.auth.signUp({ email, password });
+      const { data, error } = await client.auth.signUp({ email, password });
+      if (error) throw new Error(error.message);
+
+      if (data.session) {
+        return {
+          confirmationRequired: false,
+          message: 'Account created and signed in immediately.',
+        };
+      }
+      return {
+        confirmationRequired: true,
+        message:
+          'Account created! Check your email inbox to confirm your address, then sign in.',
+      };
+    },
+
+    async signInWithGoogle(): Promise<void> {
+      if (!client) {
+        throw new Error('Supabase Auth is not configured in .env');
+      }
+      const redirectTo =
+        typeof window !== 'undefined' ? window.location.origin : undefined;
+      const { error } = await client.auth.signInWithOAuth(
+        redirectTo
+          ? { provider: 'google', options: { redirectTo } }
+          : { provider: 'google' },
+      );
       if (error) throw new Error(error.message);
     },
 

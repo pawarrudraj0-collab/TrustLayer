@@ -3,6 +3,7 @@ import type { Modality } from '@trustlayer/shared-types';
 import type { WebAuthController } from '../auth/supabaseAuth.js';
 import {
   renderInvestigationWorkspaceHtml,
+  type WorkspaceMode,
   type WorkspaceViewState,
 } from '../views/renderInvestigationWorkspace.js';
 
@@ -42,8 +43,27 @@ export function mountTrustLayerApp(
     filterQuery: '',
     filterStatus: '',
     userEmail: null,
+    isAuthenticated: false,
     authConfigured: authController?.isConfigured() ?? false,
+    workspaceMode: 'everyday',
+    proUnlocked: false,
+    showProModal: false,
+    authNotice: null,
   };
+
+  function clearSignedInData() {
+    state.isAuthenticated = false;
+    state.userEmail = null;
+    state.investigations = [];
+    state.selectedInvestigation = null;
+    state.evidenceItems = [];
+    state.findings = [];
+    state.entities = [];
+    state.relationships = [];
+    state.auditEvents = [];
+    state.timeline = [];
+    state.assessment = null;
+  }
 
   function render() {
     rootElement.innerHTML = renderInvestigationWorkspaceHtml(state);
@@ -85,16 +105,19 @@ export function mountTrustLayerApp(
   }
 
   async function reloadAll() {
+    const token = await getAccessToken();
+    if (!token) {
+      clearSignedInData();
+      render();
+      return;
+    }
+
+    state.isAuthenticated = true;
+    state.authNotice = null;
     if (authController) {
       state.userEmail = await authController.getUserEmail();
-      const token = await getAccessToken();
-      if (!token) {
-        state.investigations = [];
-        state.selectedInvestigation = null;
-        render();
-        return;
-      }
     }
+
     const { investigations } = await client.listInvestigations({
       ...(state.filterQuery ? { q: state.filterQuery } : {}),
       ...(state.filterStatus
@@ -123,12 +146,49 @@ export function mountTrustLayerApp(
       state.entities = [];
       state.relationships = [];
       state.auditEvents = [];
+      state.timeline = [];
       state.assessment = null;
     }
     render();
   }
 
-  function bindEvents() {
+  async function uploadFileToSelected(file: File, rawModality: string) {
+    if (!state.selectedInvestigation) return;
+
+    const modality =
+      rawModality === 'auto'
+        ? detectModalityFromMime(file.type)
+        : (rawModality as Modality);
+
+    const uploadMeta = await client.requestUploadUrl({
+      investigationId: state.selectedInvestigation.id,
+      modality,
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      byteSize: file.size,
+    });
+
+    const uploadRes = await fetch(uploadMeta.signedUploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    });
+    if (!uploadRes.ok) {
+      throw new Error(`Signed upload failed (${uploadRes.status})`);
+    }
+
+    await client.completeUpload(uploadMeta.evidenceId, {
+      investigationId: state.selectedInvestigation.id,
+      storageKey: uploadMeta.storageKey,
+      byteSize: file.size,
+    });
+
+    state.statusMessage = `Uploaded ${file.name} — click Analyze Media to inspect clues`;
+    await refreshSelected(state.selectedInvestigation.id);
+    render();
+  }
+
+  function bindAuthEvents() {
     const authForm = rootElement.querySelector<HTMLFormElement>(
       'form[data-form="auth-login"]',
     );
@@ -140,7 +200,7 @@ export function mountTrustLayerApp(
         const email = String(formData.get('email') ?? '').trim();
         const password = String(formData.get('password') ?? '');
         await authController.signIn(email, password);
-        state.statusMessage = 'Signed in';
+        state.statusMessage = 'Signed in cleanly';
         await reloadAll();
       });
     });
@@ -153,10 +213,26 @@ export function mountTrustLayerApp(
           const formData = new FormData(authForm);
           const email = String(formData.get('email') ?? '').trim();
           const password = String(formData.get('password') ?? '');
-          await authController.signUp(email, password);
-          state.statusMessage =
-            'Sign-up submitted; check email if confirmation is enabled';
-          render();
+          const result = await authController.signUp(email, password);
+          state.authNotice = {
+            tone: result.confirmationRequired ? 'warning' : 'info',
+            text: result.message,
+          };
+          delete state.statusMessage;
+          if (!result.confirmationRequired) {
+            await reloadAll();
+          } else {
+            render();
+          }
+        });
+      });
+
+    rootElement
+      .querySelector<HTMLButtonElement>('button[data-action="auth-google"]')
+      ?.addEventListener('click', () => {
+        void runSafely(async () => {
+          if (!authController) return;
+          await authController.signInWithGoogle();
         });
       });
 
@@ -166,10 +242,58 @@ export function mountTrustLayerApp(
         void runSafely(async () => {
           if (!authController) return;
           await authController.signOut();
-          state.statusMessage = 'Signed out';
+          state.statusMessage = 'Signed out cleanly';
           await reloadAll();
         });
       });
+  }
+
+  function bindModeAndProEvents() {
+    rootElement
+      .querySelectorAll<HTMLButtonElement>('button[data-action="switch-mode"]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextMode = btn.dataset['mode'] === 'pro' ? 'pro' : 'everyday';
+          state.workspaceMode = nextMode as WorkspaceMode;
+          render();
+        });
+      });
+
+    rootElement
+      .querySelector<HTMLButtonElement>('button[data-action="open-pro-modal"]')
+      ?.addEventListener('click', () => {
+        state.showProModal = true;
+        render();
+      });
+
+    rootElement
+      .querySelector<HTMLButtonElement>('button[data-action="close-pro-modal"]')
+      ?.addEventListener('click', () => {
+        state.showProModal = false;
+        render();
+      });
+
+    rootElement
+      .querySelector<HTMLButtonElement>(
+        'button[data-action="toggle-pro-unlock"]',
+      )
+      ?.addEventListener('click', () => {
+        state.proUnlocked = !state.proUnlocked;
+        if (state.proUnlocked) {
+          state.workspaceMode = 'pro';
+          state.statusMessage =
+            'Pro Recruiter & Vendor Audit tools unlocked for preview';
+        } else {
+          state.statusMessage = 'Pro preview locked';
+        }
+        state.showProModal = false;
+        render();
+      });
+  }
+
+  function bindEvents() {
+    bindAuthEvents();
+    bindModeAndProEvents();
 
     rootElement
       .querySelector<HTMLInputElement>(
@@ -226,7 +350,7 @@ export function mountTrustLayerApp(
           },
         });
         state.selectedInvestigation = investigation;
-        state.statusMessage = `Created ${investigation.caseCode}`;
+        state.statusMessage = `Check "${investigation.title}" started (${investigation.caseCode})`;
         await reloadAll();
       });
     });
@@ -249,7 +373,7 @@ export function mountTrustLayerApp(
           status,
           externalInferenceEnabled: ext,
         });
-        state.statusMessage = 'Investigation updated';
+        state.statusMessage = 'Check settings saved';
         await reloadAll();
       });
     });
@@ -264,7 +388,7 @@ export function mountTrustLayerApp(
           const id = state.selectedInvestigation.id;
           await client.deleteInvestigation(id);
           state.selectedInvestigation = null;
-          state.statusMessage = 'Investigation deleted';
+          state.statusMessage = 'Check deleted';
           await reloadAll();
         });
       });
@@ -294,50 +418,28 @@ export function mountTrustLayerApp(
     uploadForm?.addEventListener('dragleave', () => {
       uploadForm.classList.remove('is-dragover');
     });
+    uploadForm?.addEventListener('drop', (e) => {
+      e.preventDefault();
+      uploadForm.classList.remove('is-dragover');
+      const droppedFile = e.dataTransfer?.files?.[0];
+      if (!droppedFile) return;
+      const modalitySelect = uploadForm.querySelector<HTMLSelectElement>(
+        'select[name="modality"]',
+      );
+      void runSafely(() =>
+        uploadFileToSelected(droppedFile, modalitySelect?.value ?? 'auto'),
+      );
+    });
     uploadForm?.addEventListener('submit', (event) => {
       event.preventDefault();
-      void runSafely(async () => {
-        if (!state.selectedInvestigation) return;
-        const formData = new FormData(uploadForm);
-        const rawModality = String(formData.get('modality') ?? 'auto');
-        const fileInput = uploadForm.querySelector<HTMLInputElement>(
-          'input[name="file"]',
-        );
-        const file = fileInput?.files?.[0];
-        if (!file) return;
-
-        const modality =
-          rawModality === 'auto'
-            ? detectModalityFromMime(file.type)
-            : (rawModality as Modality);
-
-        const uploadMeta = await client.requestUploadUrl({
-          investigationId: state.selectedInvestigation.id,
-          modality,
-          fileName: file.name,
-          mimeType: file.type || 'application/octet-stream',
-          byteSize: file.size,
-        });
-
-        const uploadRes = await fetch(uploadMeta.signedUploadUrl, {
-          method: 'PUT',
-          headers: { 'Content-Type': file.type || 'application/octet-stream' },
-          body: file,
-        });
-        if (!uploadRes.ok) {
-          throw new Error(`Signed upload failed (${uploadRes.status})`);
-        }
-
-        await client.completeUpload(uploadMeta.evidenceId, {
-          investigationId: state.selectedInvestigation.id,
-          storageKey: uploadMeta.storageKey,
-          byteSize: file.size,
-        });
-
-        state.statusMessage = `Uploaded ${file.name}`;
-        await refreshSelected(state.selectedInvestigation.id);
-        render();
-      });
+      const formData = new FormData(uploadForm);
+      const rawModality = String(formData.get('modality') ?? 'auto');
+      const fileInput = uploadForm.querySelector<HTMLInputElement>(
+        'input[name="file"]',
+      );
+      const file = fileInput?.files?.[0];
+      if (!file) return;
+      void runSafely(() => uploadFileToSelected(file, rawModality));
     });
 
     rootElement
@@ -349,7 +451,7 @@ export function mountTrustLayerApp(
           const invId = state.selectedInvestigation.id;
           void runSafely(async () => {
             await client.deleteEvidence(evId);
-            state.statusMessage = 'Evidence deleted';
+            state.statusMessage = 'File removed';
             await refreshSelected(invId);
             render();
           });
@@ -362,7 +464,7 @@ export function mountTrustLayerApp(
         void runSafely(async () => {
           if (!state.selectedInvestigation) return;
           await client.triggerAnalysis(state.selectedInvestigation.id);
-          state.statusMessage = 'Analysis completed';
+          state.statusMessage = 'Media analysis complete — review clues below';
           await refreshSelected(state.selectedInvestigation.id);
           render();
         });
@@ -376,7 +478,7 @@ export function mountTrustLayerApp(
         void runSafely(async () => {
           if (!state.selectedInvestigation) return;
           await client.correlateInvestigation(state.selectedInvestigation.id);
-          state.statusMessage = 'Correlation updated';
+          state.statusMessage = 'Cross-file correlation updated';
           await refreshSelected(state.selectedInvestigation.id);
           render();
         });
@@ -422,12 +524,16 @@ export function mountTrustLayerApp(
             anchor.download = `trustlayer-${state.selectedInvestigation.caseCode}.${format}`;
             anchor.click();
             URL.revokeObjectURL(url);
-            state.statusMessage = `Exported ${format.toUpperCase()} report`;
+            state.statusMessage = `Exported ${format.toUpperCase()} audit report`;
             render();
           });
         });
       });
   }
+
+  authController?.onAuthChange(() => {
+    void runSafely(reloadAll);
+  });
 
   void runSafely(reloadAll);
   return { reloadAll };
