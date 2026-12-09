@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { createTrustLayerApiClient } from '@trustlayer/api-client';
 import { detectModalityFromMime } from '../src/app/mountWebApp.js';
@@ -129,4 +131,28 @@ test('API client attaches Bearer token and surfaces HTTP errors cleanly', async 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('Web index.html and public assets provide favicon, SEO, and 1200x630 WhatsApp og:image', () => {
+  const webRoot = path.resolve(import.meta.dirname, '..', '..');
+  const html = fs.readFileSync(path.join(webRoot, 'index.html'), 'utf8');
+  assert.ok(html.includes('href="/favicon.svg"'));
+  assert.ok(html.includes('property="og:image" content="/og-preview.png"'));
+  assert.ok(html.includes('property="og:image:width" content="1200"'));
+  assert.ok(html.includes('property="og:image:height" content="630"'));
+  assert.ok(html.includes('name="twitter:card" content="summary_large_image"'));
+
+  const svg = fs.readFileSync(
+    path.join(webRoot, 'public', 'favicon.svg'),
+    'utf8',
+  );
+  assert.ok(svg.includes('<svg'));
+
+  const png = fs.readFileSync(path.join(webRoot, 'public', 'og-preview.png'));
+  assert.equal(
+    png.subarray(0, 8).toString('hex'),
+    '89504e470d0a1a0a',
+  );
+  assert.equal(png.readUInt32BE(16), 1200);
+  assert.equal(png.readUInt32BE(20), 630);
 });

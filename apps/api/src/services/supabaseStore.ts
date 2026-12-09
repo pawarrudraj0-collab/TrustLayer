@@ -232,8 +232,14 @@ export function createSupabaseTrustLayerStore(
         query = query.eq('status', filter.status);
       }
       if (filter.q) {
-        const pattern = `%${filter.q}%`;
-        query = query.or(`title.ilike.${pattern},case_code.ilike.${pattern}`);
+        const sanitized = filter.q
+          .replace(/[,().\\"'*%_]/g, ' ')
+          .trim()
+          .slice(0, 100);
+        if (sanitized.length > 0) {
+          const pattern = `%${sanitized}%`;
+          query = query.or(`title.ilike.${pattern},case_code.ilike.${pattern}`);
+        }
       }
       const limit = filter.limit ?? 20;
       const offset = filter.offset ?? 0;

@@ -95,9 +95,29 @@ export function createExternalInferenceClient(
         summaries: input.evidenceSummary,
       };
 
-      const url = isGemini
-        ? config.externalInferenceEndpoint
-        : config.externalInferenceEndpoint;
+      const url = config.externalInferenceEndpoint;
+      let parsedEndpoint: URL;
+      try {
+        parsedEndpoint = new URL(url);
+      } catch {
+        return recordBlocked(
+          input,
+          'EXTERNAL_INFERENCE_ENDPOINT is not a valid URL',
+        );
+      }
+      if (
+        parsedEndpoint.protocol !== 'https:' &&
+        !(
+          config.nodeEnv !== 'production' &&
+          parsedEndpoint.protocol === 'http:'
+        )
+      ) {
+        return recordBlocked(
+          input,
+          'EXTERNAL_INFERENCE_ENDPOINT must use HTTPS in production',
+        );
+      }
+
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...(isGemini
@@ -130,11 +150,26 @@ export function createExternalInferenceClient(
             response_format: { type: 'json_object' },
           };
 
-      const response = await fetchImpl(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-      });
+      const controller = new AbortController();
+      const timeout = setTimeout(
+        () => controller.abort(),
+        config.aiEngineTimeoutMs,
+      );
+      let response: Response;
+      try {
+        response = await fetchImpl(parsedEndpoint.toString(), {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'External request failed';
+        return recordBlocked(input, `External inference error: ${msg}`);
+      } finally {
+        clearTimeout(timeout);
+      }
 
       if (!response.ok) {
         return recordBlocked(

@@ -7,6 +7,7 @@ import { loadApiConfig } from '../src/config/env.js';
 import { RedisOutboxDispatcher } from '../src/lib/redisOutbox.js';
 import type { SupabaseClientFactory } from '../src/lib/supabase.js';
 import { createAiEngineClient } from '../src/services/aiEngineClient.js';
+import { createExternalInferenceClient } from '../src/services/externalInferenceClient.js';
 import type { TrustLayerStore } from '../src/services/trustlayerStore.js';
 
 const USER_A = '11111111-1111-4111-8111-111111111111';
@@ -257,10 +258,77 @@ test('Security: cross-org investigation creation is blocked, path traversal sani
     };
     assert.equal(errBody.error.message, 'An unexpected error occurred');
     assert.ok(!errBody.error.message.includes('secret_internal_detail'));
+
+    // 4. Empty PATCH rejected (400) and invalid evidenceId on analyze rejected (400)
+    const emptyPatchRes = await fetch(`${baseUrl}/api/v1/investigations/${INV_A}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: 'Bearer token-a',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(emptyPatchRes.status, 400);
+
+    const badAnalyzeRes = await fetch(
+      `${baseUrl}/api/v1/investigations/${INV_A}/analyze`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-a',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ evidenceId: 'not-a-uuid' }),
+      },
+    );
+    assert.equal(badAnalyzeRes.status, 400);
   } finally {
     await new Promise<void>((resolve) => {
       server.closeAllConnections?.();
       server.close(() => resolve());
     });
   }
+});
+
+test('Security: external inference rejects insecure HTTP endpoint in production', async () => {
+  let called = false;
+  const prodConfig = loadApiConfig({
+    NODE_ENV: 'production',
+    EXTERNAL_INFERENCE_ENABLED: 'true',
+    EXTERNAL_INFERENCE_PROVIDER: 'openai',
+    EXTERNAL_INFERENCE_ENDPOINT: 'http://insecure.example.test/v1/chat',
+    EXTERNAL_INFERENCE_MODEL_ID: 'm1',
+    EXTERNAL_INFERENCE_API_KEY: 'k1',
+  });
+  const stubStore = {
+    async getAccountConsent() {
+      return {
+        allowExternalInference: true,
+        allowThirdPartyProviders: false,
+        allowDerivedArtifactRetention: false,
+        disclosureVersion: '1.0.0',
+      };
+    },
+    async getInvestigationById() {
+      return {
+        id: INV_A,
+        allowExternalInference: true,
+      };
+    },
+    async writeAuditLog() {},
+  } as unknown as TrustLayerStore;
+
+  const client = createExternalInferenceClient(prodConfig, stubStore, (async () => {
+    called = true;
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch);
+
+  const res = await client.runTripleLockedInference({
+    investigationId: INV_A,
+    actorId: USER_A,
+    evidenceSummary: [],
+  });
+  assert.equal(res.executed, false);
+  assert.equal(called, false);
+  assert.match(res.reason ?? '', /HTTPS/);
 });

@@ -65,7 +65,14 @@ export function generateJsonReport(bundle: ReportBundle): Buffer {
 
 export function generatePdfReport(bundle: ReportBundle): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({ margin: 48, size: 'A4' });
+    const doc = new PDFDocument({
+      margin: 48,
+      size: 'A4',
+      info: {
+        Title: `TrustLayer Report - ${bundle.investigation.caseCode}`,
+        Author: 'Project TrustLayer',
+      },
+    });
     const chunks: Buffer[] = [];
     const transcripts = extractTranscripts(bundle.findings);
 

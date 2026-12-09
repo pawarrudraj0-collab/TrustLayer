@@ -118,6 +118,17 @@ export function createInvestigationsRouter(
       const investigationId = assertUuid(req.params['id'], 'investigationId');
       const parsed = updateInvestigationSchema.parse(req.body ?? {});
 
+      if (
+        parsed.title === undefined &&
+        parsed.description === undefined &&
+        parsed.status === undefined &&
+        parsed.externalInferenceEnabled === undefined
+      ) {
+        throw new ValidationError(
+          'At least one updatable investigation field must be provided',
+        );
+      }
+
       if (parsed.externalInferenceEnabled !== undefined) {
         await assertInvestigationRole(
           store.getInvestigationRole.bind(store),
@@ -295,6 +306,15 @@ export function createInvestigationsRouter(
         ['owner', 'editor'],
       );
 
+      const body =
+        (req.body as
+          | { evidenceId?: string; runExternalInference?: boolean }
+          | undefined) ?? {};
+      const targetEvidenceId =
+        body.evidenceId !== undefined
+          ? assertUuid(body.evidenceId, 'evidenceId')
+          : undefined;
+
       const investigation = await store.getInvestigationById(investigationId);
       if (!investigation) {
         throw new NotFoundError('Investigation not found');
@@ -305,17 +325,13 @@ export function createInvestigationsRouter(
         accountConsent.allowExternalInference &&
         investigation.allowExternalInference;
 
-      const body =
-        (req.body as
-          | { evidenceId?: string; runExternalInference?: boolean }
-          | undefined) ?? {};
       const evidenceItems = await store.listEvidenceForInvestigation(
         investigationId,
       );
       const targets = evidenceItems.filter(
         (item) =>
           item.uploadStatus === 'uploaded' &&
-          (!body.evidenceId || item.id === body.evidenceId),
+          (!targetEvidenceId || item.id === targetEvidenceId),
       );
 
       if (targets.length === 0) {
@@ -477,6 +493,7 @@ export function createInvestigationsRouter(
         investigationId,
         evidenceItems: evidenceItems.map((e) => ({
           id: e.id,
+          createdAt: e.createdAt,
           ...(e.sha256 !== undefined ? { sha256: e.sha256 } : {}),
         })),
         entities: entities.map((ent) => ({
